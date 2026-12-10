@@ -87,3 +87,48 @@ export function unmapIpv4(ip: string): string {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
   return mapped ? mapped[1] : ip;
 }
+
+/**
+ * Everything an outbound request made on a user's behalf must never reach:
+ * the non-public ranges above, plus benchmarking, documentation, multicast
+ * and reserved space, and the IPv6 prefixes that embed an IPv4 address
+ * (NAT64, 6to4, IPv4-compatible) since that address may be a private one.
+ */
+const NON_FETCHABLE_RANGES = toBlockList([
+  '0.0.0.0/8',
+  '10.0.0.0/8',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  '172.16.0.0/12',
+  '192.0.0.0/24',
+  '192.0.2.0/24',
+  '192.168.0.0/16',
+  '198.18.0.0/15',
+  '198.51.100.0/24',
+  '203.0.113.0/24',
+  '224.0.0.0/3',
+  '::/96',
+  '::1/128',
+  '64:ff9b::/96',
+  '64:ff9b:1::/48',
+  '100::/64',
+  '2001:db8::/32',
+  '2002::/16',
+  'fc00::/7',
+  'fe80::/10',
+  'fec0::/10',
+  'ff00::/8',
+]);
+
+/**
+ * Whether a server-side request may connect to `ip`. Stricter than
+ * {@link isPublicIp}. IPv4-mapped IPv6 addresses, in either spelling
+ * (`::ffff:127.0.0.1` or `::ffff:7f00:1`), are judged by their IPv4 part.
+ */
+export function isFetchableIp(ip: string | undefined | null): boolean {
+  if (!ip) return false;
+  const address = ip.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  const type = ipType(address);
+  return type !== null && !NON_FETCHABLE_RANGES.check(address, type);
+}
