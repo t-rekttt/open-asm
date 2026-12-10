@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/table';
 import {
   useInternalNetworksControllerCreateTargetsFromInterfaces,
+  getTargetsControllerGetTargetsInWorkspaceQueryKey,
   useInternalNetworksControllerGetManyNetworkInterfaces,
   type GetManyNetworkInterfacesResponseDtoDataItem,
 } from '@/services/apis/gen/queries';
@@ -62,8 +63,11 @@ export function NetworkInterfacesTable({
     useInternalNetworksControllerCreateTargetsFromInterfaces({
       mutation: {
         onSuccess: () => {
+          // The networks list keys its query 'internalNetworks'
+          // (list-internal-networks.tsx); the new targets show in /api/targets.
+          queryClient.invalidateQueries({ queryKey: ['internalNetworks'] });
           queryClient.invalidateQueries({
-            queryKey: ['internal-networks'],
+            queryKey: getTargetsControllerGetTargetsInWorkspaceQueryKey(),
           });
         },
         onError: (error: AxiosError<{ message: string }>) => {

@@ -483,7 +483,12 @@ function ConfigProfilesSection({ tool }: { tool: Tool }) {
           queryClient.invalidateQueries({
             queryKey: getToolConfigProfilesControllerListQueryKey(toolId),
           });
-          queryClient.invalidateQueries({ queryKey: ['tools'] });
+          queryClient.invalidateQueries({
+            // Every tools query (list, installed, detail): orval keys
+            // them by URL, so a literal ['tools'] matched none of them.
+            predicate: (query) =>
+              String(query.queryKey[0] ?? '').startsWith('/api/tools'),
+          });
         },
         onError: (err: unknown) => {
           const msg =
@@ -501,7 +506,12 @@ function ConfigProfilesSection({ tool }: { tool: Tool }) {
           queryClient.invalidateQueries({
             queryKey: getToolConfigProfilesControllerListQueryKey(toolId),
           });
-          queryClient.invalidateQueries({ queryKey: ['tools'] });
+          queryClient.invalidateQueries({
+            // Every tools query (list, installed, detail): orval keys
+            // them by URL, so a literal ['tools'] matched none of them.
+            predicate: (query) =>
+              String(query.queryKey[0] ?? '').startsWith('/api/tools'),
+          });
         },
         onError: (err: unknown) => {
           const msg =

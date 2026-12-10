@@ -104,7 +104,12 @@ export function ToolConnectorConfigSheet({
           queryClient.invalidateQueries({
             queryKey: getToolConfigProfilesControllerListQueryKey(tool.id),
           });
-          queryClient.invalidateQueries({ queryKey: ['tools'] });
+          queryClient.invalidateQueries({
+            // Every tools query (list, installed, detail): orval keys
+            // them by URL, so a literal ['tools'] matched none of them.
+            predicate: (query) =>
+              String(query.queryKey[0] ?? '').startsWith('/api/tools'),
+          });
           onOpenChange(false);
           onSuccess?.();
         },
@@ -124,7 +129,12 @@ export function ToolConnectorConfigSheet({
           queryClient.invalidateQueries({
             queryKey: getToolConfigProfilesControllerListQueryKey(tool.id),
           });
-          queryClient.invalidateQueries({ queryKey: ['tools'] });
+          queryClient.invalidateQueries({
+            // Every tools query (list, installed, detail): orval keys
+            // them by URL, so a literal ['tools'] matched none of them.
+            predicate: (query) =>
+              String(query.queryKey[0] ?? '').startsWith('/api/tools'),
+          });
           onOpenChange(false);
           onSuccess?.();
         },
