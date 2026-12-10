@@ -113,7 +113,7 @@ tasks:
         pnpm --version > /dev/null 2>&1 ||
           corepack prepare pnpm@latest --activate 2>/dev/null || true
       - node -e "const fs=require('fs'); ['core-api','console'].forEach(d=>{const s=d+'/example.env',t=d+'/.env';if(!fs.existsSync(t))fs.copyFileSync(s,t)})"
-      - docker compose up -d postgres redis geo-ip rustfs --force-recreate
+      - docker compose --env-file ./core-api/.env up -d postgres redis geo-ip rustfs --force-recreate
     deps:
       - install
 

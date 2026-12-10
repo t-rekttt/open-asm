@@ -288,9 +288,9 @@ This builds and starts console, core API, worker, Postgres, Redis, Geo-IP proxy,
 
 Notes:
 
-- Set `WORKER_API_KEY` in `worker/.env` to the key the API expects.
+- Before the first start, set these in `core-api/.env` (each from `openssl rand -base64 32`): `BETTER_AUTH_SECRET`, `ENCRYPTION_KEYS`, `OASM_CLOUD_APIKEY` (the built-in worker joins with it) and a `RUSTFS_ACCESS_KEY`/`RUSTFS_SECRET_KEY` pair. Outside local development the API refuses to start with empty or shipped values. `task docker-compose` passes `core-api/.env` to Compose, so the worker and RustFS get the same values; a raw `docker compose up` needs `--env-file ./core-api/.env`.
 - Opening the console from any address other than `localhost` over plain http (e.g. `http://192.168.1.10:3000`, or a host name without TLS): add that origin to `TRUSTED_ORIGINS` in `core-api/.env` (comma-separated exact origins, no wildcards) and recreate `core-api`. Otherwise sign-in fails with `403 INVALID_ORIGIN`. `TRUSTED_ORIGINS` is the only origin setting; `BASE_URL` is trusted on top of it.
-- On native Linux the worker needs the Docker socket group: `task docker-compose` detects `WORKER_DOCKER_GID` automatically. Raw `docker compose up` needs `WORKER_DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up -d --build`.
+- On native Linux the worker needs the Docker socket group: `task docker-compose` detects `WORKER_DOCKER_GID` automatically. Raw `docker compose up` needs `WORKER_DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose --env-file ./core-api/.env up -d --build`.
 - The socket mount is root-equivalent — only run trusted connector images.
 - Pre-built images: `oasm/oasm-console`, `oasm/oasm-api`, `oasm/oasm-worker` on Docker Hub.
 - Production deploy: [oasm-docker](https://github.com/oasm-platform/oasm-docker) — see [docs.oasm.io/deployment](https://docs.oasm.io/deployment).

@@ -23,11 +23,13 @@ import {
   DEFAULT_GRPC_PORT,
   DEFAULT_PORT,
 } from './common/constants/app.constants';
+import { assertDeploymentSecrets } from './common/config/deployment-secrets';
 import { assertEncryptionKeys } from './common/utils/encryption.util';
 import { mergeBetterAuthSpec } from './common/utils/merge-better-auth.util';
 async function bootstrap() {
   // Before anything reads or writes a stored credential
   assertEncryptionKeys();
+  assertDeploymentSecrets();
   const app = await NestFactory.create<NestNodeApplication>(
     AppModule,
     createHttpAdapter(),
@@ -37,6 +39,9 @@ async function bootstrap() {
     },
   );
   configureApp(app);
+  // SIGTERM/SIGINT run onModuleDestroy/onApplicationShutdown hooks (queue
+  // workers, subagents, Redis clients) instead of killing them mid-write.
+  app.enableShutdownHooks();
 
   // API docs at http://localhost:6276/api/docs (Scalar)
   const config = new DocumentBuilder()

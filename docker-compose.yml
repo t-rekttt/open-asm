@@ -44,7 +44,9 @@ services:
       - POSTGRES_HOST=postgres
       - REDIS_URL=redis://:password@redis:6379/0
       - GEO_IP_URL=geo-ip:4360
-      - OASM_CLOUD_APIKEY=change_me
+      # OASM_CLOUD_APIKEY and RUSTFS_ACCESS_KEY/RUSTFS_SECRET_KEY come from
+      # core-api/.env (env_file). Deployed, the API refuses weak or shipped
+      # values for them.
       - RUSTFS_ENDPOINT=http://rustfs:9000
     restart: 'always'
     logging:
@@ -77,7 +79,9 @@ services:
     env_file:
       - ./worker/.env
     environment:
-      - WORKER_API_KEY=change_me
+      # Same value as core-api's OASM_CLOUD_APIKEY: interpolated from
+      # core-api/.env, which `task docker-compose` passes as --env-file.
+      - WORKER_API_KEY=${OASM_CLOUD_APIKEY:-}
       - WORKER_MODE=node
       - WORKER_GRPC_HOST=core-api
       - WORKER_GRPC_PORT=16276
@@ -226,8 +230,10 @@ services:
       - '127.0.0.1:9000:9000'
       - '127.0.0.1:9001:9001'
     environment:
-      - RUSTFS_ACCESS_KEY=rustfsadmin
-      - RUSTFS_SECRET_KEY=rustfssecret
+      # Must match core-api's pair; the API refuses these defaults when
+      # deployed. Set both in core-api/.env.
+      - RUSTFS_ACCESS_KEY=${RUSTFS_ACCESS_KEY:-rustfsadmin}
+      - RUSTFS_SECRET_KEY=${RUSTFS_SECRET_KEY:-rustfssecret}
     volumes:
       - rustfs-data:/data:rw
     restart: 'always'
