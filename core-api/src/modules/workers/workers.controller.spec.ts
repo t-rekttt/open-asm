@@ -559,3 +559,57 @@ describe('WorkersController tool archive gRPC', () => {
     ).resolves.toEqual({ toolPaths: [] });
   });
 });
+
+describe('WorkersController ConnectInternalNetwork', () => {
+  it('acts on the worker its token names, never the requested id', async () => {
+    const worker = { id: 'w-caller', token: 'token-caller' };
+    const workersService = {
+      connectInternalNetwork: jest
+        .fn()
+        .mockResolvedValue({ message: 'Connect success' }),
+    };
+    const workerContext = { getWorker: jest.fn().mockReturnValue(worker) };
+    const controller = new WorkersController(
+      workersService as never,
+      {} as never,
+      workerContext as never,
+      {} as never,
+      {} as never,
+    );
+    const metadata = new Metadata();
+    metadata.set(WORKER_TOKEN_HEADER, worker.token);
+
+    await controller.grpcConnectInternalNetwork(
+      {
+        workerId: 'w-shared-cloud-worker',
+        networkId: 'net-1',
+        networkInterfaces: [],
+      },
+      metadata,
+    );
+
+    expect(workerContext.getWorker).toHaveBeenCalledWith(worker.token);
+    expect(workersService.connectInternalNetwork).toHaveBeenCalledWith(
+      expect.objectContaining({ workerId: 'w-caller', networkId: 'net-1' }),
+    );
+  });
+
+  it('refuses a call without a known worker token', async () => {
+    const workersService = { connectInternalNetwork: jest.fn() };
+    const controller = new WorkersController(
+      workersService as never,
+      {} as never,
+      { getWorker: jest.fn().mockReturnValue(undefined) } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      controller.grpcConnectInternalNetwork(
+        { workerId: 'w-1', networkId: 'net-1', networkInterfaces: [] },
+        new Metadata(),
+      ),
+    ).rejects.toBeInstanceOf(RpcException);
+    expect(workersService.connectInternalNetwork).not.toHaveBeenCalled();
+  });
+});

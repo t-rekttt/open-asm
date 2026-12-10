@@ -2267,4 +2267,71 @@ describe('WorkersService', () => {
       });
     });
   });
+
+  describe('connectInternalNetwork', () => {
+    const request = {
+      workerId: 'worker-1',
+      networkId: 'network-1',
+      networkInterfaces: [],
+    };
+
+    beforeEach(() => {
+      const insertQb = {
+        insert: jest.fn().mockReturnThis(),
+        into: jest.fn().mockReturnThis(),
+        values: jest.fn().mockReturnThis(),
+        orIgnore: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue(undefined),
+      };
+      (mockNetworkInterfaceRepository as Record<string, unknown>).createQueryBuilder =
+        jest.fn().mockReturnValue(insertQb);
+    });
+
+    it('joins a workspace worker to a network of its own workspace', async () => {
+      (mockWorkerInstanceRepository.findOne as jest.Mock).mockResolvedValue({
+        id: 'worker-1',
+        workspace: { id: 'ws-1' },
+      });
+      (mockInternalNetworkRepository.findOne as jest.Mock).mockResolvedValue({
+        id: 'network-1',
+        workspaceId: 'ws-1',
+      });
+
+      await expect(service.connectInternalNetwork(request)).resolves.toEqual({
+        message: 'Connect success',
+      });
+      expect(mockWorkerInstanceRepository.update).toHaveBeenCalledWith(
+        'worker-1',
+        { internalNetwork: { id: 'network-1' } },
+      );
+    });
+
+    it('writes nothing for a network of another workspace', async () => {
+      (mockWorkerInstanceRepository.findOne as jest.Mock).mockResolvedValue({
+        id: 'worker-1',
+        workspace: { id: 'ws-1' },
+      });
+      (mockInternalNetworkRepository.findOne as jest.Mock).mockResolvedValue({
+        id: 'network-1',
+        workspaceId: 'ws-2',
+      });
+
+      await expect(service.connectInternalNetwork(request)).rejects.toThrow(
+        'different workspaces',
+      );
+      expect(mockWorkerInstanceRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('never pins a cloud worker (no workspace) to a network', async () => {
+      (mockWorkerInstanceRepository.findOne as jest.Mock).mockResolvedValue({
+        id: 'worker-1',
+        workspace: null,
+      });
+
+      await expect(service.connectInternalNetwork(request)).rejects.toThrow(
+        'Only a workspace worker',
+      );
+      expect(mockWorkerInstanceRepository.update).not.toHaveBeenCalled();
+    });
+  });
 });

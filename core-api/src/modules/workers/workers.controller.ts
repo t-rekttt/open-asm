@@ -448,18 +448,33 @@ export class WorkersController {
 
   @GrpcMethod('WorkersService', 'ConnectInternalNetwork')
   @UseGuards(GrpcWorkerTokenGuard)
-  async grpcConnectInternalNetwork(request: {
-    workerId: string;
-    networkId: string;
-    networkInterfaces: Array<{
-      interfaceName: string;
-      ipAddress: string;
-      cidr: string;
-      gatewayIp: string;
-      gatewayMac: string;
-    }>;
-  }): Promise<{ message: string }> {
-    return this.workersService.connectInternalNetwork(request);
+  async grpcConnectInternalNetwork(
+    request: {
+      workerId: string;
+      networkId: string;
+      networkInterfaces: Array<{
+        interfaceName: string;
+        ipAddress: string;
+        cidr: string;
+        gatewayIp: string;
+        gatewayMac: string;
+      }>;
+    },
+    metadata: Metadata,
+  ): Promise<{ message: string }> {
+    // The worker is the one its token names, never the id in the request:
+    // trusting `workerId` let any worker re-point another one (a shared
+    // cloud worker included) at its own internal network.
+    const worker = this.getGrpcWorker(metadata);
+    if (request.workerId && request.workerId !== worker.id) {
+      this.logger.warn(
+        `worker ${worker.id} sent worker id ${request.workerId} to ConnectInternalNetwork; using its own`,
+      );
+    }
+    return this.workersService.connectInternalNetwork({
+      ...request,
+      workerId: worker.id,
+    });
   }
 
   @UseGuards(GrpcWorkerTokenGuard)

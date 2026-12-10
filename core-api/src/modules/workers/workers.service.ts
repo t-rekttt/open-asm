@@ -1310,10 +1310,17 @@ export class WorkersService {
     if (!worker) {
       throw new RpcException(`Worker not found: ${workerId}`);
     }
-    await this.repo.update(workerId, { internalNetwork: { id: networkId } });
-    const workerWorkspaceId = worker.workspace.id;
+    // Only a workspace worker belongs to an internal network: a cloud worker
+    // serves every workspace, and pinning it to one network would stop it
+    // from claiming anyone else's jobs.
+    const workerWorkspaceId = worker.workspace?.id;
+    if (!workerWorkspaceId) {
+      throw new RpcException(
+        'Only a workspace worker can join an internal network',
+      );
+    }
 
-    // Find network and check workspace
+    // Find network and check workspace before anything is written
     const network = await this.internalNetworkRepo.findOne({
       where: { id: networkId },
     });
@@ -1325,6 +1332,7 @@ export class WorkersService {
         `Network and worker belong to different workspaces`,
       );
     }
+    await this.repo.update(workerId, { internalNetwork: { id: networkId } });
 
     // Insert network interfaces, ignoring duplicates
     const interfacesToSave = networkInterfaces.map((ni) => ({
