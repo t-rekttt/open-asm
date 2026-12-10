@@ -1,4 +1,5 @@
 import { ScreenshotPayload } from '@/common/interfaces/app.interface';
+import { isValidHostname, isWithinDomain } from '@/common/utils/hostname.util';
 import { JobDataResultType } from '@/common/types/app.types';
 import { Injectable, Logger } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
@@ -317,6 +318,20 @@ export function rescanConflictClause(restartSlaOnResurface: boolean): string {
 export const VULNERABILITY_INSERT_CHUNK_SIZE = 500;
 
 /**
+ * Hosts per statement in `upsertAssetsByTargetId`: an asset row binds 6
+ * parameters, so 1,000 rows stay far below Postgres' 65,535 limit.
+ */
+export const ASSET_UPSERT_CHUNK_SIZE = 1000;
+
+function chunk<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+/**
  * Split a httpx tech string on the FIRST ':' only — versions may contain
  * further colons. Returns [name, version|null]; empty input → null.
  */
@@ -486,9 +501,27 @@ export class DataAdapterService {
     data,
     job,
   }: DataAdapterInput<Asset[]>): Promise<void> {
+    // Worker output is untrusted: keep only well-formed host names under the
+    // domain that was scanned. Anything else (shell syntax, foreign domains)
+    // would otherwise become an asset and the input of the next scan.
+    const rootDomain = job.asset.value;
+    const rows = (
+      (data ?? []) as Array<{ value: string; dnsRecords: Record<string, string[]> }>
+    ).filter(
+      (row) =>
+        typeof row?.value === 'string' &&
+        isValidHostname(row.value) &&
+        isWithinDomain(row.value, rootDomain),
+    );
+    const dropped = (data?.length ?? 0) - rows.length;
+    if (dropped > 0) {
+      this.logger.warn(
+        `Dropped ${dropped} invalid or out-of-scope subdomain(s) from job ${job.id}`,
+      );
+    }
     await this.upsertAssetsByTargetId(
       job.asset.target.id,
-      data as Array<{ value: string; dnsRecords: Record<string, string[]> }>,
+      rows,
       undefined,
       { jobHistoryId: job.jobHistory?.id },
     );
@@ -595,76 +628,86 @@ export class DataAdapterService {
       // replaceDnsRecords the insert also RETURNs the rows it updated, so its
       // identifiers cannot tell a new asset from a refreshed one.
       const batchValues = uniqueData.map((asset) => asset.value);
-      const existingValues = new Set(
-        batchValues.length
-          ? (
-              await queryRunner.manager
-                .createQueryBuilder()
-                .select('asset.value', 'value')
-                .from(Asset, 'asset')
-                .where('asset.targetId = :targetId', { targetId })
-                .andWhere('asset.value IN (:...batchValues)', { batchValues })
-                .getRawMany<{ value: string }>()
-            ).map((row) => row.value)
-          : [],
-      );
+      // Every statement below runs per chunk: one statement for a large
+      // discovery (tens of thousands of hosts) overflows Postgres' 65,535
+      // bind parameters, failing the whole sync on every retry.
+      const valueChunks = chunk(batchValues, ASSET_UPSERT_CHUNK_SIZE);
+      const existingValues = new Set<string>();
+      for (const values of valueChunks) {
+        const found = await queryRunner.manager
+          .createQueryBuilder()
+          .select('asset.value', 'value')
+          .from(Asset, 'asset')
+          .where('asset.targetId = :targetId', { targetId })
+          .andWhere('asset.value IN (:...values)', { values })
+          .getRawMany<{ value: string }>();
+        for (const row of found) existingValues.add(row.value);
+      }
 
       // Insert Assets. Default: orIgnore (re-runs are idempotent; subdomain
       // rows are only ever created). replaceDnsRecords: orUpdate on
       // (value, targetId) so existing rows' dnsRecords are refreshed while
       // isEnabled (and every other column) stays untouched.
-      const insertQb = queryRunner.manager
-        .createQueryBuilder()
-        .insert()
-        .into(Asset)
-        .values(
-          uniqueData.map((asset) => ({
-            value: asset.value,
-            dnsRecords: asset.dnsRecords,
-            target: { id: targetId },
-            // The target's workspace (the trigger fills it if unresolved).
-            ...(workspaceId ? { workspaceId } : {}),
-            jobHistoryId: opts?.jobHistoryId ?? null,
-            isEnabled:
-              isEnabled ?? workspaceConfigs.isAutoEnableAssetAfterDiscovered,
-          })),
+      const identifiers: Array<{ id?: string } | undefined> = [];
+      for (const assets of chunk(uniqueData, ASSET_UPSERT_CHUNK_SIZE)) {
+        const insertQb = queryRunner.manager
+          .createQueryBuilder()
+          .insert()
+          .into(Asset)
+          .values(
+            assets.map((asset) => ({
+              value: asset.value,
+              dnsRecords: asset.dnsRecords,
+              target: { id: targetId },
+              // The target's workspace (the trigger fills it if unresolved).
+              ...(workspaceId ? { workspaceId } : {}),
+              jobHistoryId: opts?.jobHistoryId ?? null,
+              isEnabled:
+                isEnabled ?? workspaceConfigs.isAutoEnableAssetAfterDiscovered,
+            })),
+          );
+        const result = await (opts?.replaceDnsRecords
+          ? insertQb.orUpdate(['dnsRecords'], ['value', 'targetId'])
+          : insertQb.orIgnore()
+        ).execute();
+        identifiers.push(
+          ...(result.identifiers as Array<{ id?: string } | undefined>),
         );
-      const insertResult = await (opts?.replaceDnsRecords
-        ? insertQb.orUpdate(['dnsRecords'], ['value', 'targetId'])
-        : insertQb.orIgnore()
-      ).execute();
+      }
 
       // Every host of the batch was just reported: new or already known.
-      if (batchValues.length > 0) {
+      for (const values of valueChunks) {
         await queryRunner.manager
           .createQueryBuilder()
           .update(Asset)
           .set({ lastSeenAt: () => 'now()' })
           .where('"targetId" = :targetId', { targetId })
-          .andWhere('value IN (:...batchValues)', { batchValues })
+          .andWhere('value IN (:...values)', { values })
           .execute();
       }
 
       // Resolve ids by value: with orIgnore, RETURNING only yields the rows
       // actually inserted, so `identifiers[i]` does NOT line up with
       // `uniqueData[i]` once any asset already exists.
-      const values = uniqueData.map((asset) => asset.value);
-      const rows = values.length
-        ? await queryRunner.manager
+      const rows: Array<{ id: string; value: string }> = [];
+      for (const values of valueChunks) {
+        rows.push(
+          ...(await queryRunner.manager
             .createQueryBuilder()
             .select('asset.id', 'id')
             .addSelect('asset.value', 'value')
             .from(Asset, 'asset')
             .where('asset.targetId = :targetId', { targetId })
             .andWhere('asset.value IN (:...values)', { values })
-            .getRawMany<{ id: string; value: string }>()
-        : [];
+            .getRawMany<{ id: string; value: string }>()),
+        );
+      }
       const idByValue = new Map(rows.map((row) => [row.value, row.id]));
       // Only rows whose json this call wrote: inserted rows, plus every
       // existing row when replaceDnsRecords overwrote them.
       // Skipped (orIgnore) rows leave an undefined identifier.
       const insertedIds = new Set(
-        (insertResult.identifiers as Array<{ id?: string } | undefined>)
+        identifiers
           .map((identifier) => identifier?.id)
           .filter((id): id is string => !!id),
       );

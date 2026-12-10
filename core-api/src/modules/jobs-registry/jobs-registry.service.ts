@@ -5,7 +5,9 @@ import {
   JOB_MAX_RETRIES,
 } from '@/common/constants/app.constants';
 import { BullMQName, EventTriggerType, JobPriority, JobStatus, ToolCategory, WorkerType } from '@/common/enums/enum';
-import bindingCommand from '@/common/utils/binding-command.util';
+import bindingCommand, {
+  UnsafeCommandValueError,
+} from '@/common/utils/binding-command.util';
 import { getManyResponse } from '@/common/utils/get-many-response.util';
 import { InjectQueue } from '@nestjs/bullmq';
 import {
@@ -351,6 +353,20 @@ export class JobsRegistryService {
     )?.command;
 
     for (const planned of planStepInputs(inputs, loaded.scope)) {
+      let command: string | undefined;
+      if (!isConnector) {
+        try {
+          command = bindingCommand(defaultCommand ?? '', planned.commandValues);
+        } catch (error) {
+          if (!(error instanceof UnsafeCommandValueError)) throw error;
+          // Scan results are untrusted: a value carrying shell syntax would
+          // run on the worker that claims the job. Skip it, never bind it.
+          this.logger.warn(
+            `Skipping ${tool.name} job for asset ${planned.assetId}: ${error.message}`,
+          );
+          continue;
+        }
+      }
       const assetService = planned.serviceId
         ? loaded.services.get(planned.serviceId)
         : undefined;
@@ -365,9 +381,7 @@ export class JobsRegistryService {
           tool,
           priority: priority ?? 4,
           jobHistory,
-          command: isConnector
-            ? undefined
-            : bindingCommand(defaultCommand ?? '', planned.commandValues),
+          command,
           inputs: isConnector ? planned.connectorInputs : null,
           configProfileId: isConnector ? configProfileId : undefined,
           config: storedConfig,
