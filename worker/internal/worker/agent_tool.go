@@ -115,8 +115,10 @@ func runAgentTool(ctx context.Context, sessionID, ownerID string, run *pb.ToolRu
 		fail("tool, image and target are required")
 		return
 	}
+	var pinned []vettedTarget
 	if connectorBypassesProxy(run.GetDirectEgress()) {
-		if msg := vetDirectTargets(ctx, run.GetTarget()); msg != "" {
+		var msg string
+		if msg, pinned = vetDirectTargets(ctx, run.GetTarget()); msg != "" {
 			fail(msg)
 			return
 		}
@@ -140,6 +142,7 @@ func runAgentTool(ctx context.Context, sessionID, ownerID string, run *pb.ToolRu
 		// may still hold the previous run's in-band config (credentials) and
 		// files, so reuse across sessions could cross workspaces.
 		WorkspaceID: agentToolTenant(sessionID),
+		ExtraHosts:  extraHostsFor(pinned),
 	}
 	// No JobTimeoutSecondsKey: the manager requires it above the connect
 	// timeout, while the agent budget is shorter. drainAgentTool enforces it.

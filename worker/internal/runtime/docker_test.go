@@ -1406,6 +1406,29 @@ func TestCreateAddsHostGatewayExtraHosts(t *testing.T) {
 	}
 }
 
+// A pinned scan target reaches the container's /etc/hosts next to the
+// host-gateway entry.
+func TestCreateAddsPinnedExtraHosts(t *testing.T) {
+	engine := newFakeDockerEngine()
+	log := &captureLogger{}
+	r := newFakeDockerRuntime(t, engine, log)
+
+	if _, err := r.Create(context.Background(), JobSpec{
+		Tool:         "nmap",
+		Image:        "ghcr.io/open-asm/nmap:1.0",
+		JobID:        "job-1",
+		DirectEgress: true,
+		ExtraHosts:   []string{"a.example:93.184.215.14"},
+	}, RuntimeOpts{}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, want := range []string{"host.docker.internal:host-gateway", "a.example:93.184.215.14"} {
+		if !strings.Contains(engine.createBody, want) {
+			t.Fatalf("create body must carry %q, got: %s", want, engine.createBody)
+		}
+	}
+}
+
 // A 409 Conflict on create (stale container holding the tool/exec name) must
 // retry once with a fresh random suffix and succeed.
 func TestCreateRetriesOn409NameConflict(t *testing.T) {

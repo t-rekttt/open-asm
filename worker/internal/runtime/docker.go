@@ -819,7 +819,7 @@ func (d *DockerRuntime) Create(ctx context.Context, spec JobSpec, opts RuntimeOp
 	// ephemeral, so no cross-job state leaks.
 	hostConfig := &container.HostConfig{
 		Resources:  hostResources(opts, d.cpuQuotaUnsupported),
-		ExtraHosts: []string{"host.docker.internal:host-gateway"},
+		ExtraHosts: append([]string{"host.docker.internal:host-gateway"}, spec.ExtraHosts...),
 		Binds:      persistBinds,
 		Tmpfs: map[string]string{
 			"/tmp": "rw,nosuid,nodev,size=256m",

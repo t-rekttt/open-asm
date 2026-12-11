@@ -48,6 +48,19 @@ cloud metadata name, or a name that resolves to a non-public address. Ranges
 listed in `WORKER_EGRESS_ALLOW` stay allowed. The same check covers every
 connector while the egress proxy is off or failed to start.
 
-The tool resolves the name again when it runs, so a name whose answer changes
-between the two lookups can still reach a private address. The firewall rules
-above, applied to the connector network as well, close that gap.
+The tool never resolves a checked name again, so a name whose DNS answer
+changes after the check (DNS rebinding) cannot move the scan to a private
+address:
+
+- a connector container gets the checked addresses in its `/etc/hosts`
+  (Docker `ExtraHosts`), and a warm container is reused only for a job pinned
+  to the same addresses;
+- built-in `naabu` gets the checked IP in place of the name;
+- built-in `httpx` goes through a worker proxy that checks every address it
+  dials after DNS, which also covers redirects to a private address;
+- built-in `subfinder | dnsx` only sends DNS queries.
+
+Any other built-in command whose target is a name is refused on a shared
+worker. A connector can still dial other names it finds while it runs (a
+crawler following links), which only the egress proxy or the firewall rules
+above can stop: keep such connectors on the proxy, not `egress: direct`.

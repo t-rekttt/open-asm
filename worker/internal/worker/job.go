@@ -226,7 +226,13 @@ func processJob(ctx context.Context, job *pb.Job, grpcClient *grpcclient.Client,
 	if in := job.GetInputs(); in != nil {
 		jobInputs = in.AsMap()
 	}
-	if msg := vetDirectTargets(ctx, jobDirectTargets(job.GetAsset().GetValue(), job.GetImage(), job.GetDirectEgress(), cmdStr, jobInputs)...); msg != "" {
+	refusal, pinned := vetDirectTargets(ctx, jobDirectTargets(job.GetAsset().GetValue(), job.GetImage(), job.GetDirectEgress(), cmdStr, jobInputs)...)
+	if refusal == "" && job.GetImage() == "" && !strings.HasPrefix(cmdStr, "screenshot ") {
+		var release func()
+		refusal, release = pinBuiltinCommand(&cmdStr, pinned)
+		defer release()
+	}
+	if msg := refusal; msg != "" {
 		Emit(events, TuiEvent{
 			Type:     EventJobCompleted,
 			JobID:    job.Id,
@@ -243,7 +249,7 @@ func processJob(ctx context.Context, job *pb.Job, grpcClient *grpcclient.Client,
 	// in handleConnectorResult when the container exits or connector signals Done.
 	if img := job.GetImage(); img != "" {
 		if mgr != nil {
-			return processConnectorJob(ctx, job, grpcClient, events, mgr, proxy, releaseSem, startTime, category)
+			return processConnectorJob(ctx, job, grpcClient, events, mgr, proxy, releaseSem, startTime, category, extraHostsFor(pinned))
 		}
 		// The Docker runtime failed at startup (logged there); the legacy path
 		// would only report a missing command and hide that cause.
@@ -626,7 +632,7 @@ func severityFromString(s string) pb.Severity {
 // processConnectorJob submits an image-based job to the Docker runtime via Manager.
 // Returns immediately after Submit (fire-and-forget); cleanup runs asynchronously
 // in handleConnectorResult when the container exits or connector signals Done.
-func processConnectorJob(ctx context.Context, job *pb.Job, grpcClient *grpcclient.Client, events chan<- TuiEvent, mgr *execution.Manager, proxy *connector.Proxy, releaseSem func(), startTime time.Time, category string) (bool, bool) {
+func processConnectorJob(ctx context.Context, job *pb.Job, grpcClient *grpcclient.Client, events chan<- TuiEvent, mgr *execution.Manager, proxy *connector.Proxy, releaseSem func(), startTime time.Time, category string, extraHosts []string) (bool, bool) {
 	log := NewTuiLogger(events, "Jobs")
 
 	// Map proto Struct → Go map for inputs and config.
@@ -651,6 +657,7 @@ func processConnectorJob(ctx context.Context, job *pb.Job, grpcClient *grpcclien
 		DirectEgress: job.GetDirectEgress(),
 		WorkspaceID:  job.GetWorkspaceId(),
 		ConfigInband: job.GetConfigInband(),
+		ExtraHosts:   extraHosts,
 	}
 
 	// Attach manifest resource limits (scheduling context from core-api) when

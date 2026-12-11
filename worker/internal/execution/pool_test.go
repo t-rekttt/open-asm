@@ -281,3 +281,23 @@ func TestPoolAcquireHandleKeepsTenantsApart(t *testing.T) {
 		t.Fatal("the same tenant should reuse it")
 	}
 }
+
+func TestPoolKeyForSeparatesPinnedHosts(t *testing.T) {
+	a := JobSpec{Image: "img", ExtraHosts: []string{"a.example:93.184.215.14"}}
+	b := JobSpec{Image: "img", ExtraHosts: []string{"b.example:93.184.215.15"}}
+	if poolKeyFor(a) == poolKeyFor(b) {
+		t.Fatal("containers pinned to different hosts share a pool key")
+	}
+	if poolKeyFor(a) == poolKeyFor(JobSpec{Image: "img"}) {
+		t.Fatal("a pinned container shares the unpinned pool key")
+	}
+	reordered := JobSpec{Image: "img", ExtraHosts: []string{"x:1.1.1.1", "a.example:93.184.215.14"}}
+	same := JobSpec{Image: "img", ExtraHosts: []string{"a.example:93.184.215.14", "x:1.1.1.1"}}
+	if poolKeyFor(reordered) != poolKeyFor(same) {
+		t.Fatal("the same pinned hosts in another order changed the pool key")
+	}
+	agent := JobSpec{Image: "img", Lane: AgentLane, ExtraHosts: a.ExtraHosts}
+	if !isAgentPoolKey(poolKeyFor(agent)) {
+		t.Fatal("a pinned agent job lost the agent pool suffix")
+	}
+}

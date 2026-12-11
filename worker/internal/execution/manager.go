@@ -432,6 +432,7 @@ func (m *Manager) Submit(ctx context.Context, spec JobSpec) (string, error) {
 			WorkspaceID:    spec.WorkspaceID,
 			ConfigInband:   spec.ConfigInband,
 			UpstreamRouted: upstreamRouted,
+			ExtraHosts:     spec.ExtraHosts,
 		}
 	}
 	m.mu.Unlock()

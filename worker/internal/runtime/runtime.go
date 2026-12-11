@@ -64,6 +64,10 @@ type JobSpec struct {
 	// Manager strips Upstream before Create (the runtime must never hold the
 	// credentials), so this credential-free flag is what Create checks.
 	UpstreamRouted bool
+	// ExtraHosts are "name:ip" entries added to the container's /etc/hosts.
+	// A shared worker pins a direct-egress scan target to the addresses it
+	// vetted, so the tool cannot resolve the name again to a private one.
+	ExtraHosts []string
 }
 
 type RuntimeOpts struct {

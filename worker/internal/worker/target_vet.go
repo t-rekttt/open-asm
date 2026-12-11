@@ -114,64 +114,97 @@ func allowedDirectRange(p netip.Prefix) bool {
 	return allowedDirectAddr(p.Addr())
 }
 
+// vettedTarget is a target name and the public addresses it resolved to when
+// it was checked. The tool is pinned to them (pinTargets) so it cannot resolve
+// the name again to a different, private, address.
+type vettedTarget struct {
+	host  string // as the target gave it
+	name  string // lowercased, without a trailing dot
+	addrs []netip.Addr
+}
+
 // vetDirectTarget returns why a target may not be scanned from this worker,
-// or "" when it may. A name is resolved and judged by every address it
-// returns. A name that does not resolve passes: the tool cannot reach it
-// either. The tool resolves the name again, so a name that changes its
-// answer between the two lookups is not caught here; the operator firewall
-// described in docs/worker/agent-sandbox-network.md covers that.
-func vetDirectTarget(ctx context.Context, value string) string {
+// or "" when it may, with the resolution of a target given by name. A name is
+// judged by every address it resolves to. A name that does not resolve passes
+// with no addresses: the tool cannot reach it either.
+func vetDirectTarget(ctx context.Context, value string) (string, *vettedTarget) {
 	host := targetHost(value)
 	if host == "" {
-		return ""
+		return "", nil
 	}
 	if p, err := netip.ParsePrefix(host); err == nil {
 		if !allowedDirectRange(p) {
-			return fmt.Sprintf("target %s includes non-public addresses, which this shared worker does not scan", host)
+			return fmt.Sprintf("target %s includes non-public addresses, which this shared worker does not scan", host), nil
 		}
-		return ""
+		return "", nil
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if !allowedDirectAddr(ip) {
-			return fmt.Sprintf("target %s is a non-public address, which this shared worker does not scan", host)
+			return fmt.Sprintf("target %s is a non-public address, which this shared worker does not scan", host), nil
 		}
-		return ""
+		return "", nil
 	}
 	name := strings.TrimSuffix(strings.ToLower(host), ".")
 	for _, m := range netrules.MetadataHosts {
 		if name == m {
-			return fmt.Sprintf("target %s is a cloud metadata name, which this shared worker does not scan", host)
+			return fmt.Sprintf("target %s is a cloud metadata name, which this shared worker does not scan", host), nil
 		}
 	}
 	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
-		return fmt.Sprintf("target %s is a loopback name, which this shared worker does not scan", host)
+		return fmt.Sprintf("target %s is a loopback name, which this shared worker does not scan", host), nil
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, targetLookupTimeout)
 	defer cancel()
 	addrs, err := lookupTargetHost(lookupCtx, name)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	for _, ip := range addrs {
 		if !allowedDirectAddr(ip) {
-			return fmt.Sprintf("target %s resolves to the non-public address %s, which this shared worker does not scan", host, ip)
+			return fmt.Sprintf("target %s resolves to the non-public address %s, which this shared worker does not scan", host, ip), nil
 		}
 	}
-	return ""
+	if len(addrs) == 0 {
+		return "", nil
+	}
+	return "", &vettedTarget{host: host, name: name, addrs: addrs}
 }
 
 // vetDirectTargets checks each value with vetDirectTarget when the worker is
-// shared, and returns the first refusal.
-func vetDirectTargets(ctx context.Context, values ...string) string {
+// shared. It returns the first refusal, or the resolved names to pin.
+func vetDirectTargets(ctx context.Context, values ...string) (string, []vettedTarget) {
 	if !directTargetsPublicOnly {
-		return ""
+		return "", nil
 	}
+	var pinned []vettedTarget
 	for _, v := range values {
-		if msg := vetDirectTarget(ctx, v); msg != "" {
-			return msg
+		msg, t := vetDirectTarget(ctx, v)
+		if msg != "" {
+			return msg, nil
+		}
+		if t != nil {
+			pinned = append(pinned, *t)
 		}
 	}
-	return ""
+	return "", pinned
+}
+
+// extraHostsFor turns vetted names into Docker ExtraHosts entries, so the
+// container's /etc/hosts answers each name with the addresses that were
+// checked and DNS is never asked again.
+func extraHostsFor(pinned []vettedTarget) []string {
+	var hosts []string
+	seen := map[string]bool{}
+	for _, t := range pinned {
+		for _, ip := range t.addrs {
+			entry := t.name + ":" + ip.Unmap().String()
+			if !seen[entry] {
+				seen[entry] = true
+				hosts = append(hosts, entry)
+			}
+		}
+	}
+	return hosts
 }
 
 // jobDirectTargets lists the targets of a job whose tool runs outside the
@@ -193,4 +226,46 @@ func jobDirectTargets(asset string, image string, directEgress bool, command str
 		targets = append(targets, t)
 	}
 	return targets
+}
+
+// pinBuiltinCommand keeps a built-in host command on the addresses its target
+// was vetted at, on a shared worker. Host commands share the worker's own
+// /etc/hosts, so each tool is pinned its own way:
+//   - naabu (raw port scan) gets the vetted IP in place of the name;
+//   - httpx (HTTP probe, follows redirects) goes through a proxy that dials
+//     public addresses only, checked on every connection after DNS;
+//   - subfinder | dnsx only sends DNS queries and needs nothing.
+//
+// Any other command with a resolved name target is refused, since nothing
+// would stop it resolving the name again. The returned func releases what the
+// command used and is never nil.
+func pinBuiltinCommand(cmd *string, pinned []vettedTarget) (string, func()) {
+	noop := func() {}
+	if !directTargetsPublicOnly {
+		return "", noop
+	}
+	switch {
+	case strings.HasPrefix(*cmd, "httpx "):
+		proxy, err := newPublicProxy(nil)
+		if err != nil {
+			return fmt.Sprintf("cannot start the public-only proxy for httpx: %v", err), noop
+		}
+		*cmd += " -http-proxy http://" + proxy.addr()
+		return "", proxy.close
+	case strings.HasPrefix(*cmd, "(echo ") && strings.Contains(*cmd, "subfinder "):
+		return "", noop
+	case strings.HasPrefix(*cmd, "naabu "):
+		for _, t := range pinned {
+			old := " -host " + t.host + " "
+			if !strings.Contains(*cmd+" ", old) {
+				return fmt.Sprintf("cannot pin naabu to the vetted address of %s", t.host), noop
+			}
+			*cmd = strings.TrimSuffix(strings.Replace(*cmd+" ", old, " -host "+t.addrs[0].Unmap().String()+" ", 1), " ")
+		}
+		return "", noop
+	}
+	if len(pinned) > 0 {
+		return "this shared worker cannot pin the target address for this built-in tool", noop
+	}
+	return "", noop
 }

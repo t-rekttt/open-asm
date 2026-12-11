@@ -1,8 +1,11 @@
 package execution
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -153,6 +156,14 @@ const AgentLane = "agent"
 // the agent lane so agent and registry jobs never share a container.
 func poolKeyFor(spec JobSpec) string {
 	key := normalizePoolKey(spec.Image)
+	if len(spec.ExtraHosts) > 0 {
+		// A container keeps the /etc/hosts it was created with: reuse it only
+		// for a job pinned to the same addresses.
+		hosts := append([]string(nil), spec.ExtraHosts...)
+		sort.Strings(hosts)
+		sum := sha256.Sum256([]byte(strings.Join(hosts, "\n")))
+		key += "#hosts:" + hex.EncodeToString(sum[:8])
+	}
 	if spec.Lane == AgentLane {
 		key += agentPoolSuffix
 	}

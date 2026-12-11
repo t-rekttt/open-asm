@@ -62,7 +62,7 @@ func TestProcessConnectorJobPoolWaitIsSilent(t *testing.T) {
 	done := make(chan struct{})
 	start := time.Now()
 	go func() {
-		processConnectorJob(ctx, jobsSrvJob(), client, events, mgr, proxy, func() { releaseCh <- struct{}{} }, time.Now(), "ports_scanner")
+		processConnectorJob(ctx, jobsSrvJob(), client, events, mgr, proxy, func() { releaseCh <- struct{}{} }, time.Now(), "ports_scanner", nil)
 		close(done)
 	}()
 
