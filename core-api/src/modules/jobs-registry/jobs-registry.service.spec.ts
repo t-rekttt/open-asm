@@ -21,7 +21,11 @@ import { JobHistory } from './entities/job-history.entity';
 import type { UpdateResultDto } from './dto/jobs-registry.dto';
 import { Job } from './entities/job.entity';
 import { JobsRegistryService } from './jobs-registry.service';
-import { ForbiddenError, NotFoundError } from '@/common/errors/domain.errors';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '@/common/errors/domain.errors';
 
 const HOST = [TargetType.DOMAIN, TargetType.IP, TargetType.CIDR];
 
@@ -260,6 +264,27 @@ describe('JobsRegistryService', () => {
         retryCount: 1,
       });
     });
+
+    it.each([JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])(
+      'refuses to cancel a job that is already %s',
+      async (status) => {
+        const mockQueryRunner = {
+          connect: jest.fn(),
+          startTransaction: jest.fn(),
+          manager: { save: jest.fn() },
+          commitTransaction: jest.fn(),
+          rollbackTransaction: jest.fn(),
+          release: jest.fn(),
+        };
+        mockDataSource.createQueryRunner.mockReturnValue(mockQueryRunner);
+        mockJobRepository.getOne.mockResolvedValue({ ...mockJob, status });
+
+        await expect(
+          service.cancelJob(mockWorkspaceId, mockJobId),
+        ).rejects.toThrow(ConflictError);
+        expect(mockQueryRunner.manager.save).not.toHaveBeenCalled();
+      },
+    );
 
     it('should throw NotFoundException when job not found in workspace', async () => {
       const mockQueryRunner = {

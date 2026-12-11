@@ -44,7 +44,11 @@ import { JobErrorLog } from './entities/job-error-log.entity';
 import { JobHistory } from './entities/job-history.entity';
 import { Job } from './entities/job.entity';
 import { isNotFound } from '@/common/errors/error-checks';
-import { InvalidInputError, NotFoundError } from '@/common/errors/domain.errors';
+import {
+  ConflictError,
+  InvalidInputError,
+  NotFoundError,
+} from '@/common/errors/domain.errors';
 
 /**
  * Sortable columns for Job, whitelisted to prevent SQL injection via
@@ -750,6 +754,15 @@ export class JobsRegistryService {
     try {
       // Verify job exists and belongs to workspace
       const job = await this.verifyJobBelongsToWorkspace(jobId, workspaceId);
+
+      // Only a job still waiting or running can be cancelled: a finished one
+      // keeps the outcome it reported.
+      if (
+        job.status !== JobStatus.PENDING &&
+        job.status !== JobStatus.IN_PROGRESS
+      ) {
+        throw new ConflictError(`Job is already ${job.status}`);
+      }
 
       // Update job status to cancelled.
       // Capture the execution owner BEFORE the overwrite: a job that was
