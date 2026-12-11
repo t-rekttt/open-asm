@@ -44,6 +44,9 @@ vi.mock('@/services/apis/gen/queries', async (importOriginal) => {
       ...emptyQuery(),
       data: mockGroups(),
     }),
+    // The group form sheet stays mounted; unmocked, its catalog query goes
+    // out to the network and the socket outlives the test worker.
+    useWorkspacesControllerGetPermissionCatalog: () => emptyQuery(),
     useWorkspacesControllerListInvitations: () => ({
       ...emptyQuery(),
       data: mockInvitations(),
@@ -86,15 +89,15 @@ describe('MembersSettings invite dialog', () => {
     const createGroupButton = await screen.findByRole('button', {
       name: 'Create group',
     });
-    expect(createGroupButton.className).toMatch(/(^|s)h-9(s|$)/);
+    expect(createGroupButton.className).toMatch(/(^|\s)h-9(\s|$)/);
 
     // Switch to the members tab to check the search input + invite button.
     await user.click(screen.getByRole('tab', { name: 'Members' }));
     const searchInput = await screen.findByPlaceholderText('Search members...');
     const inviteButton = screen.getByRole('button', { name: 'Invite member' });
 
-    expect(searchInput.className).toMatch(/(^|s)h-9(s|$)/);
-    expect(inviteButton.className).toMatch(/(^|s)h-9(s|$)/);
+    expect(searchInput.className).toMatch(/(^|\s)h-9(\s|$)/);
+    expect(inviteButton.className).toMatch(/(^|\s)h-9(\s|$)/);
   });
 
   it('filters invitations by email in the Invitations tab', async () => {
