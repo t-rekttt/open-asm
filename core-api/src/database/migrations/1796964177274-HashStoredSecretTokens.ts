@@ -14,9 +14,15 @@ import type { MigrationInterface, QueryRunner } from 'typeorm';
  *   are replaced with a generic label where the database role may edit the
  *   append-only audit table (superuser or audit_maintenance); elsewhere the
  *   step is skipped with a notice so the migration still applies.
+ *
+ * Generated with `task migration:generate name=HashStoredSecretTokens`. The
+ * generator's api_keys statements are kept; the backfills before them are
+ * added, since a NOT NULL column cannot be added to a table with rows. The
+ * rest of its output was drift unrelated to this change (foreign key, index
+ * and check names on other tables) and is left out.
  */
-export class HashStoredSecretTokens1796900000000 implements MigrationInterface {
-  name = 'HashStoredSecretTokens1796900000000';
+export class HashStoredSecretTokens1796964177274 implements MigrationInterface {
+  name = 'HashStoredSecretTokens1796964177274';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
