@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import type { NodeRequest, NodeResponse } from '@nestjs/platform-node';
+import type { NodeResponse } from '@nestjs/platform-node';
 import { RequestWithMetadata } from '@/common/interfaces/app.interface';
 import { McpGuard } from './mcp.guard';
 import { McpService } from './mcp.service';
@@ -19,7 +19,10 @@ export class McpController {
 
   @UseGuards(McpGuard)
   @Post('message')
-  async handleMessage(@Req() req: NodeRequest, @Res() res: NodeResponse): Promise<void> {
-    await this.mcpService.handleMessage(req, res);
+  async handleMessage(
+    @Req() req: RequestWithMetadata,
+    @Res() res: NodeResponse,
+  ): Promise<void> {
+    await this.mcpService.handleMessage(req.workspaceId, req, res);
   }
 }

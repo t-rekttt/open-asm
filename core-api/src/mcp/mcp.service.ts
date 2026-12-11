@@ -19,7 +19,7 @@ interface McpSession {
   transport: SSEServerTransport;
   server: McpServer;
   workspaceId: string;
-  createdAt: number;
+  lastUsedAt: number;
 }
 
 /** Extracts the raw object shape expected by the MCP SDK tool API. */
@@ -34,8 +34,11 @@ function schemaToShape(schema: z.ZodTypeAny): Record<string, unknown> {
 export class McpService implements OnModuleInit, OnModuleDestroy {
   private readonly sessions = new Map<string, McpSession>();
 
+  /** A session unused for this long is closed. */
   private static readonly SESSION_TTL = 30 * 60 * 1000;
   private static readonly MAX_SESSIONS = 100;
+  /** One workspace cannot crowd every other tenant out of MAX_SESSIONS. */
+  private static readonly MAX_SESSIONS_PER_WORKSPACE = 10;
   private static readonly CLEANUP_INTERVAL = 5 * 60 * 1000;
 
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
@@ -53,15 +56,42 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
     }
+    for (const id of [...this.sessions.keys()]) {
+      this.closeSession(id);
+    }
+  }
+
+  /** Drops a session and closes its stream, so the client sees it end. */
+  private closeSession(id: string): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    this.sessions.delete(id);
+    session.server.close().catch(() => undefined);
   }
 
   private evictStaleSessions(): void {
     const now = Date.now();
-    for (const [id, session] of this.sessions.entries()) {
-      if (now - session.createdAt > McpService.SESSION_TTL) {
-        this.sessions.delete(id);
+    for (const [id, session] of [...this.sessions.entries()]) {
+      if (now - session.lastUsedAt > McpService.SESSION_TTL) {
+        this.closeSession(id);
       }
     }
+  }
+
+  /** Makes room for one more session of this workspace, or returns false. */
+  private reserveSlot(workspaceId: string): boolean {
+    const own = [...this.sessions.entries()]
+      .filter(([, session]) => session.workspaceId === workspaceId)
+      .sort(([, a], [, b]) => a.lastUsedAt - b.lastUsedAt);
+    // Past its own quota a workspace replaces its least recently used session.
+    while (own.length >= McpService.MAX_SESSIONS_PER_WORKSPACE) {
+      const [id] = own.shift()!;
+      this.closeSession(id);
+    }
+    if (this.sessions.size >= McpService.MAX_SESSIONS) {
+      this.evictStaleSessions();
+    }
+    return this.sessions.size < McpService.MAX_SESSIONS;
   }
 
   async handleSSEConnection(
@@ -69,37 +99,20 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
     _req: NodeRequest,
     res: NodeResponse,
   ): Promise<void> {
-    const messageEndpoint = `/${API_GLOBAL_PREFIX}/mcp/message`;
-    const transport = new SSEServerTransport(
-      messageEndpoint,
-      res,
-    );
-
-    const server = this.createMcpServer(workspaceId);
-
-    if (this.sessions.size >= McpService.MAX_SESSIONS) {
-      this.evictStaleSessions();
-      // If still at capacity after TTL eviction, evict the single oldest session
-      if (this.sessions.size >= McpService.MAX_SESSIONS) {
-        let oldestId = '';
-        let oldestTime = Infinity;
-        for (const [id, session] of this.sessions.entries()) {
-          if (session.createdAt < oldestTime) {
-            oldestTime = session.createdAt;
-            oldestId = id;
-          }
-        }
-        if (oldestId) {
-          this.sessions.delete(oldestId);
-        }
-      }
+    if (!this.reserveSlot(workspaceId)) {
+      res.status(503).json({ error: 'Too many MCP sessions, try again later' });
+      return;
     }
+
+    const messageEndpoint = `/${API_GLOBAL_PREFIX}/mcp/message`;
+    const transport = new SSEServerTransport(messageEndpoint, res);
+    const server = this.createMcpServer(workspaceId);
 
     this.sessions.set(transport.sessionId, {
       transport,
       server,
       workspaceId,
-      createdAt: Date.now(),
+      lastUsedAt: Date.now(),
     });
 
     transport.onclose = () => {
@@ -111,14 +124,25 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
     await server.connect(transport);
   }
 
-  async handleMessage(req: NodeRequest, res: NodeResponse): Promise<void> {
-    const sessionId = req.query.sessionId as string;
-    const session = this.sessions.get(sessionId);
+  /**
+   * Routes a client message to its session. The session must belong to the
+   * workspace of the API key on this request: the session id travels in the
+   * URL, and any workspace key used to drive any open session.
+   */
+  async handleMessage(
+    workspaceId: string,
+    req: NodeRequest,
+    res: NodeResponse,
+  ): Promise<void> {
+    const sessionId: unknown = req.query.sessionId;
+    const session =
+      typeof sessionId === 'string' ? this.sessions.get(sessionId) : undefined;
 
-    if (!session) {
+    if (!session || session.workspaceId !== workspaceId) {
       res.status(404).json({ error: 'MCP session not found' });
       return;
     }
+    session.lastUsedAt = Date.now();
 
     // Body is parsed by express.json() middleware (configured in McpServerModule)
     await session.transport.handlePostMessage(

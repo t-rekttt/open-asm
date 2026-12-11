@@ -63,3 +63,62 @@ describe('McpService', () => {
     }
   });
 });
+
+describe('McpService sessions', () => {
+  const agentTool = {
+    getMcpTools: jest.fn().mockReturnValue({}),
+  } as unknown as AgentTool;
+
+  const sseResponse = () => {
+    const res = {
+      writeHead: jest.fn().mockReturnThis(),
+      write: jest.fn().mockReturnValue(true),
+      end: jest.fn(),
+      on: jest.fn(),
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    };
+    return res;
+  };
+
+  const open = async (service: McpService, workspaceId: string) => {
+    const res = sseResponse();
+    await service.handleSSEConnection(workspaceId, {} as never, res as never);
+    const sessions = (service as unknown as { sessions: Map<string, unknown> })
+      .sessions;
+    return { id: [...sessions.keys()].pop()!, res, sessions };
+  };
+
+  it("refuses a message for another workspace's session", async () => {
+    const service = new McpService(agentTool);
+    const { id } = await open(service, 'workspace-a');
+    const res = sseResponse();
+
+    await service.handleMessage(
+      'workspace-b',
+      { query: { sessionId: id } } as never,
+      res as never,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    service.onModuleDestroy();
+  });
+
+  it('caps sessions per workspace and closes the ones it drops', async () => {
+    const service = new McpService(agentTool);
+    const first = await open(service, 'workspace-a');
+    for (let i = 0; i < 10; i++) {
+      await open(service, 'workspace-a');
+    }
+    const other = await open(service, 'workspace-b');
+
+    const owners = [...first.sessions.values()].map(
+      (s) => (s as { workspaceId: string }).workspaceId,
+    );
+    expect(owners.filter((w) => w === 'workspace-a')).toHaveLength(10);
+    expect(first.sessions.has(first.id)).toBe(false);
+    expect(first.res.end).toHaveBeenCalled();
+    expect(first.sessions.has(other.id)).toBe(true);
+    service.onModuleDestroy();
+  });
+});
