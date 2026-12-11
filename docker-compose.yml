@@ -42,7 +42,7 @@ services:
       - '16276:16276'
     environment:
       - POSTGRES_HOST=postgres
-      - REDIS_URL=redis://:password@redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-password}@redis:6379/0
       - GEO_IP_URL=geo-ip:4360
       # OASM_CLOUD_APIKEY and RUSTFS_ACCESS_KEY/RUSTFS_SECRET_KEY come from
       # core-api/.env (env_file). Deployed, the API refuses weak or shipped
@@ -153,7 +153,6 @@ services:
       POSTGRES_USER: '${POSTGRES_USERNAME:-postgres}'
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-open_asm}
-      POSTGRES_HOST_AUTH_METHOD: trust
       PGUSER: '${POSTGRES_USERNAME:-postgres}'
       PGPASSWORD: '${POSTGRES_PASSWORD:-postgres}'
     logging:
@@ -165,7 +164,8 @@ services:
       # pg18 images keep PGDATA in /var/lib/postgresql/18/docker; mount the parent.
       - pgdata:/var/lib/postgresql:rw
     # Loopback only: agent sandboxes on a shared worker must not reach the
-    # database (trust auth) through the Docker bridge gateway.
+    # database through the Docker bridge gateway. Password auth (scram) for
+    # network clients; set POSTGRES_PASSWORD in core-api/.env.
     ports:
       - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     networks:
@@ -192,9 +192,15 @@ services:
         max-file: '3'
     volumes:
       - redis-data:/data
-    command: 'redis-server --requirepass password'
+    # Set REDIS_PASSWORD in core-api/.env (read through --env-file) to replace
+    # the shipped default; the API warns while it is still in use.
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-password}
+      # Read by redis-cli, so the healthcheck keeps it off the command line.
+      - REDISCLI_AUTH=${REDIS_PASSWORD:-password}
+    command: ['sh', '-c', 'exec redis-server --requirepass "$$REDIS_PASSWORD"']
     healthcheck:
-      test: ['CMD', 'redis-cli', '-a', 'password', 'ping']
+      test: ['CMD', 'redis-cli', 'ping']
       interval: 10s
       timeout: 5s
       retries: 5

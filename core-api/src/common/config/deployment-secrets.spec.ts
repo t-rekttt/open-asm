@@ -1,4 +1,7 @@
-import { assertDeploymentSecrets } from './deployment-secrets';
+import {
+  assertDeploymentSecrets,
+  deploymentSecretWarnings,
+} from './deployment-secrets';
 
 const strong = 'x'.repeat(40);
 const deployed = {
@@ -46,5 +49,37 @@ describe('assertDeploymentSecrets', () => {
     expect(() =>
       assertDeploymentSecrets({ S3_USE_DEFAULT_CREDENTIALS: 'true' }),
     ).not.toThrow();
+  });
+});
+
+describe('deploymentSecretWarnings', () => {
+  it('says nothing in local development', () => {
+    expect(deploymentSecretWarnings({ NODE_ENV: 'development' })).toEqual([]);
+  });
+
+  it('warns about the shipped Postgres and Redis passwords when deployed', () => {
+    const warnings = deploymentSecretWarnings({
+      POSTGRES_PASSWORD: 'postgres',
+      REDIS_URL: 'redis://:password@redis:6379/0',
+    });
+    expect(warnings).toHaveLength(2);
+  });
+
+  it('accepts chosen passwords', () => {
+    expect(
+      deploymentSecretWarnings({
+        POSTGRES_PASSWORD: 'k3pV9-something-random',
+        REDIS_URL: 'redis://:another%2Frandom@redis:6379/0',
+      }),
+    ).toEqual([]);
+  });
+
+  it('warns about a Redis URL without a password', () => {
+    expect(
+      deploymentSecretWarnings({
+        POSTGRES_PASSWORD: 'random-enough',
+        REDIS_URL: 'redis://redis:6379/0',
+      }),
+    ).toHaveLength(1);
   });
 });

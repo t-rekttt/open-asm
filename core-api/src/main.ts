@@ -23,7 +23,10 @@ import {
   DEFAULT_GRPC_PORT,
   DEFAULT_PORT,
 } from './common/constants/app.constants';
-import { assertDeploymentSecrets } from './common/config/deployment-secrets';
+import {
+  assertDeploymentSecrets,
+  deploymentSecretWarnings,
+} from './common/config/deployment-secrets';
 import {
   grpcReflectionEnabled,
   grpcServerCredentials,
@@ -34,6 +37,9 @@ async function bootstrap() {
   // Before anything reads or writes a stored credential
   assertEncryptionKeys();
   assertDeploymentSecrets();
+  for (const warning of deploymentSecretWarnings()) {
+    new Logger('Security').warn(warning);
+  }
   const app = await NestFactory.create<NestNodeApplication>(
     AppModule,
     createHttpAdapter(),
@@ -78,13 +84,16 @@ async function bootstrap() {
 
   const pathOutputOpenApi = '../.open-api/open-api.json';
 
-  // Create directory if it doesn't exist
-  const directoryPath = path.dirname(pathOutputOpenApi);
-  if (!fs.existsSync(directoryPath)) {
-    fs.mkdirSync(directoryPath, { recursive: true });
+  // For the console's API codegen in a checkout. The image runs as a user
+  // that cannot write there, and the API does not need the file to serve.
+  try {
+    fs.mkdirSync(path.dirname(pathOutputOpenApi), { recursive: true });
+    fs.writeFileSync(pathOutputOpenApi, JSON.stringify(document));
+  } catch (error) {
+    new Logger('Application').warn(
+      `Skipped writing ${pathOutputOpenApi}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
-
-  fs.writeFileSync(pathOutputOpenApi, JSON.stringify(document));
   const grpcPort = process.env.GRPC_PORT ?? DEFAULT_GRPC_PORT;
   app.connectMicroservice<MicroserviceOptions>({
     transport: Transport.GRPC,

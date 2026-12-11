@@ -1,8 +1,12 @@
 FROM node:26-alpine AS base
 RUN apk add --no-cache curl
 COPY package.json /tmp/pm/package.json
+# A shared corepack cache, so the unprivileged runtime user (and the migration
+# container's `pnpm exec`) find the pnpm prepared here instead of downloading.
+ENV COREPACK_HOME=/usr/local/share/corepack
 RUN npm install -g corepack && corepack enable \
-  && corepack prepare "$(node -p "require('/tmp/pm/package.json').packageManager")" --activate
+  && corepack prepare "$(node -p "require('/tmp/pm/package.json').packageManager")" --activate \
+  && chmod -R a+rX "$COREPACK_HOME"
 ENV PNPM_HOME=/root/.local/share/pnpm
 ENV PATH=$PNPM_HOME:$PATH
 
@@ -52,6 +56,11 @@ COPY --from=builder /prod/core-api/dist ./dist
 COPY --from=builder /prod/core-api/public ./public
 COPY --from=builder /prod/core-api/proto ./proto
 COPY --from=builder /prod/core-api/resources ./resources
+
+# Run as the image's unprivileged `node` user. The only directory the API
+# writes to is the audit archive (AUDIT_ARCHIVE_DIR, default ./audit-archive).
+RUN mkdir -p /app/audit-archive && chown node:node /app/audit-archive
+USER node
 
 EXPOSE 6276
 

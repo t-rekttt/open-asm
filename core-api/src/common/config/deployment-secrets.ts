@@ -59,3 +59,41 @@ export function assertDeploymentSecrets(
     );
   }
 }
+
+/** Shipped database passwords: docker-compose.yml and example.env. */
+const DEFAULT_POSTGRES_PASSWORD = 'postgres';
+const DEFAULT_REDIS_PASSWORD = 'password';
+
+/**
+ * Deployed, the shipped Postgres and Redis passwords still in use. Both
+ * services listen on loopback and the compose network only, so these warn
+ * rather than refuse: an existing install keeps starting.
+ */
+export function deploymentSecretWarnings(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (isLocalEnv(env)) return [];
+  const warnings: string[] = [];
+
+  const pgPassword = env.POSTGRES_PASSWORD ?? DEFAULT_POSTGRES_PASSWORD;
+  if (pgPassword === '' || pgPassword === DEFAULT_POSTGRES_PASSWORD) {
+    warnings.push(
+      'POSTGRES_PASSWORD is the shipped default; set a random one in core-api/.env (and change it on the database: ALTER USER ... PASSWORD ...).',
+    );
+  }
+
+  const redisUrl = env.REDIS_URL;
+  let redisPassword: string | undefined;
+  if (redisUrl && URL.canParse(redisUrl)) {
+    redisPassword = decodeURIComponent(new URL(redisUrl).password);
+  }
+  if (
+    redisUrl &&
+    (!redisPassword || redisPassword === DEFAULT_REDIS_PASSWORD)
+  ) {
+    warnings.push(
+      'REDIS_URL uses no password or the shipped default; set REDIS_PASSWORD in core-api/.env for docker compose, or a password in REDIS_URL.',
+    );
+  }
+  return warnings;
+}
