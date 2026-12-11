@@ -5,7 +5,7 @@
       "name": "Acunetix",
       "slug": "acunetix",
       "version": "0.1.0",
-      "image": "ghcr.io/oasm-platform/connector-acunetix:0.1.0",
+      "image": "ghcr.io/oasm-platform/connector-acunetix:0.1.0@sha256:6f41a42b860c134953d91a3edca92d34abef40a38eac31850cde099130bb2a27",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -125,7 +125,7 @@
       "name": "Arjun - Parameter Discovery",
       "slug": "arjun",
       "version": "2.2.7",
-      "image": "ghcr.io/oasm-platform/connector-arjun:2.2.7",
+      "image": "ghcr.io/oasm-platform/connector-arjun:2.2.7@sha256:0b14f8364913fff8cee2f36325ea9f91e4fd9e37c216948018dd6817c50624a6",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -304,7 +304,7 @@
       "name": "Gau - GetAllUrls",
       "slug": "gau",
       "version": "2.2.4",
-      "image": "ghcr.io/oasm-platform/connector-gau:2.2.4",
+      "image": "ghcr.io/oasm-platform/connector-gau:2.2.4@sha256:5404dfcb1f070fb26e35dd997da5db9ea63b5235906762d47dcaa7f648b01bfe",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -447,7 +447,7 @@
       "name": "Gitleaks - Secret Scanner",
       "slug": "gitleaks",
       "version": "8.30.1",
-      "image": "ghcr.io/oasm-platform/connector-gitleaks:8.30.1",
+      "image": "ghcr.io/oasm-platform/connector-gitleaks:8.30.1@sha256:ee15d848d35b6e8e8ae36195d08b480a0866849f988ac004243685db0822a084",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -537,7 +537,7 @@
       "name": "Katana - Web Crawler",
       "slug": "katana",
       "version": "1.8.0",
-      "image": "ghcr.io/oasm-platform/connector-katana:1.8.0",
+      "image": "ghcr.io/oasm-platform/connector-katana:1.8.0@sha256:3f31cc435d1b9a0edd3598b8e10106a5cf95e47860f773561c7b19d6607a9c63",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -746,7 +746,7 @@
       "name": "Nessus",
       "slug": "nessus",
       "version": "0.2.0",
-      "image": "ghcr.io/oasm-platform/connector-nessus:0.2.0",
+      "image": "ghcr.io/oasm-platform/connector-nessus:0.2.0@sha256:6571ee9a27024abd0141725160207b93ef884a221281aa923b446655d47a195c",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -859,7 +859,7 @@
       "name": "Nikto - Web Server Scanner",
       "slug": "nikto",
       "version": "2.6.1",
-      "image": "ghcr.io/oasm-platform/connector-nikto:2.6.1",
+      "image": "ghcr.io/oasm-platform/connector-nikto:2.6.1@sha256:551280ad1ef688ac061871c7e6a9cbcde299385ba390543328b3207c755f73e6",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -1036,7 +1036,7 @@
       "name": "Nmap",
       "slug": "nmap",
       "version": "7.99",
-      "image": "ghcr.io/oasm-platform/connector-nmap:7.99",
+      "image": "ghcr.io/oasm-platform/connector-nmap:7.99@sha256:32db61e4fe37ee8470e11467962ef1e924976045087e19c485bd70e5c621537e",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -1170,7 +1170,7 @@
       "name": "Nuclei",
       "slug": "nuclei",
       "version": "3.11.1",
-      "image": "ghcr.io/oasm-platform/connector-nuclei:3.11.1",
+      "image": "ghcr.io/oasm-platform/connector-nuclei:3.11.1@sha256:8808e3944ea8074af160a6f55a10a32d4563f87fe10babafa0d1068d110336b4",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -1324,7 +1324,7 @@
       "name": "OWASP ZAP - Web Application Scanner",
       "slug": "zap",
       "version": "2.17.0",
-      "image": "ghcr.io/oasm-platform/connector-zap:2.17.0",
+      "image": "ghcr.io/oasm-platform/connector-zap:2.17.0@sha256:a6bea06b33e036e02a47171d5b0b081fc5af118eeaf8651726a132674ce97e49",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -1446,7 +1446,7 @@
       "name": "RustScan - Port Scanner",
       "slug": "rustscan",
       "version": "2.4.1",
-      "image": "ghcr.io/oasm-platform/connector-rustscan:2.4.1",
+      "image": "ghcr.io/oasm-platform/connector-rustscan:2.4.1@sha256:86db6c6dd4985e99924871dcfbfedae5f8cf099f770538750e038106282ca540",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -1553,7 +1553,7 @@
       "name": "Trivy - Dependency & IaC Scanner",
       "slug": "trivy",
       "version": "0.76.2",
-      "image": "ghcr.io/oasm-platform/connector-trivy:0.76.2",
+      "image": "ghcr.io/oasm-platform/connector-trivy:0.76.2@sha256:b0a6fc6325a74d9cfbd3edf992b184604e520b00bbe0d9f8f3a0e9b43def3053",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -1684,7 +1684,7 @@
       "name": "WPScan - WordPress Security Scanner",
       "slug": "wpscan",
       "version": "4.2.1",
-      "image": "ghcr.io/oasm-platform/connector-wpscan:4.2.1",
+      "image": "ghcr.io/oasm-platform/connector-wpscan:4.2.1@sha256:d1b8987cb06e51008aed5236ce34bf6e57bf3ee244dc367863ff06d5e4806777",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -1961,7 +1961,7 @@
       "name": "dirsearch - Web Path Scanner",
       "slug": "dirsearch",
       "version": "0.5.0",
-      "image": "ghcr.io/oasm-platform/connector-dirsearch:0.5.0",
+      "image": "ghcr.io/oasm-platform/connector-dirsearch:0.5.0@sha256:f1d56a33675f665af59a926d5957b71c2a17fcab105bf99cffb98f61e73fad77",
       "author": "oasm",
       "pricingTier": [
         "free"
@@ -2162,7 +2162,7 @@
       "name": "ffuf - Web Fuzzer",
       "slug": "ffuf",
       "version": "2.3.0",
-      "image": "ghcr.io/oasm-platform/connector-ffuf:2.3.0",
+      "image": "ghcr.io/oasm-platform/connector-ffuf:2.3.0@sha256:b7529638da54cad2cb22c2fe6b63212bb16561d49c3b8aadceb95310054d2a5b",
       "author": "oasm",
       "pricingTier": [
         "free"
