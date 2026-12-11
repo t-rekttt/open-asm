@@ -32,3 +32,23 @@ func TestLoadConfigAgentSandboxFromEnv(t *testing.T) {
 		t.Fatalf("got %v/%q/%q", cfg.AgentSandbox, cfg.AgentSandboxImage, cfg.AgentSandboxToolsSource)
 	}
 }
+
+// The sandbox firewall is on unless the operator turns it off.
+func TestLoadConfigAgentSandboxFirewall(t *testing.T) {
+	viper.Reset()
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.AgentSandboxFirewall {
+		t.Fatal("firewall default = off, want on")
+	}
+	viper.Reset()
+	t.Setenv("WORKER_AGENT_SANDBOX_FIREWALL", "false")
+	if cfg, err = LoadConfig(); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.AgentSandboxFirewall {
+		t.Fatal("WORKER_AGENT_SANDBOX_FIREWALL=false left the firewall on")
+	}
+}

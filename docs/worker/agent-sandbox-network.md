@@ -8,35 +8,38 @@ traffic disabled (`com.docker.network.bridge.enable_icc=false`). One session
 session's sandbox or the connector containers on Docker's default bridge.
 
 If the network cannot be created (for example, the engine refuses), the worker
-logs it and falls back to the default bridge.
+logs it and falls back to the default bridge; with the firewall on, sandboxes
+are then refused, since the default bridge cannot be filtered on its own.
 
-## What the worker cannot block on its own
+## Firewall
 
 Sandbox traffic is not routed through the egress proxy, and the sandbox has no
-capabilities to filter its own traffic. Through the bridge gateway it can still
-reach:
+capabilities to filter its own traffic. Without host rules it could reach,
+through the bridge gateway, services on the Docker host, the cloud metadata
+endpoint (`169.254.169.254`) and private networks routed from the host.
 
-- services on the Docker host that listen on all interfaces;
-- the cloud metadata endpoint (`169.254.169.254`);
-- private networks routed from the host.
+The worker therefore installs host firewall rules before it starts the first
+sandbox (`WORKER_AGENT_SANDBOX_FIREWALL`, on by default). It runs a one-shot
+container of the sandbox image on the host network with `NET_ADMIN`, which:
 
-On a shared worker, block these on the host. Docker leaves the `DOCKER-USER`
-chain to the operator. Find the bridge's interface with
-`docker network inspect oasm-agent-sandbox -f '{{.Id}}'`; the interface is
-`br-` plus the first 12 characters of that id. Then:
+- creates the `OASM-AGENT-SANDBOX` chain dropping new connections to private,
+  loopback, link-local, carrier-grade NAT, multicast and reserved ranges
+  (IPv4, and IPv6 where the host has it);
+- jumps to it from `DOCKER-USER` for traffic from the sandbox bridge
+  (`oasm-agent0`, named when the worker creates the network; an older network
+  keeps `br-` plus the first 12 characters of its id);
+- drops new connections from the sandbox bridge to the host itself (`INPUT`).
+  Docker's embedded DNS answers inside each container, so DNS keeps working.
 
-```bash
-IF=br-<first 12 characters of the network id>
-iptables -I DOCKER-USER -i "$IF" -d 169.254.0.0/16 -j DROP
-iptables -I DOCKER-USER -i "$IF" -d 10.0.0.0/8 -j DROP
-iptables -I DOCKER-USER -i "$IF" -d 172.16.0.0/12 -j DROP
-iptables -I DOCKER-USER -i "$IF" -d 192.168.0.0/16 -j DROP
-iptables -I INPUT -i "$IF" -j DROP
-```
+The rules use the iptables backend that holds Docker's `DOCKER-USER` chain and
+are re-applied, idempotently, each time the worker starts. A sandbox is refused
+while they cannot be installed: no `iptables` in the sandbox image (the worker
+image has it), no `DOCKER-USER` chain (rootless Docker, the nftables firewall
+backend), or the network fell back to the default bridge. The error names the
+cause.
 
-The last rule stops sandboxes from reaching services on the host itself. It
-also blocks DNS answered by the host, so keep it only if the daemon's DNS for
-the network is external, or allow the resolver first.
+Set `WORKER_AGENT_SANDBOX_FIREWALL=false` only when the host firewall is
+managed another way, with rules equivalent to these.
 
 ## Scans that bypass the egress proxy
 
@@ -61,6 +64,7 @@ address:
 - built-in `subfinder | dnsx` only sends DNS queries.
 
 Any other built-in command whose target is a name is refused on a shared
-worker. A connector can still dial other names it finds while it runs (a
-crawler following links), which only the egress proxy or the firewall rules
-above can stop: keep such connectors on the proxy, not `egress: direct`.
+worker. A connector outside the egress proxy on a shared worker also gets no
+outside DNS (its DNS server is an address nobody answers), so a name it finds
+while running does not resolve: only its checked target, through
+`/etc/hosts`, and container names on its networks do.

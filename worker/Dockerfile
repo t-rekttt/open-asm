@@ -41,6 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     chromium \
     libpcap0.8 \
+    iptables \
     curl \
     iputils-ping \
     dnsutils \

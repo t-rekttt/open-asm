@@ -23,6 +23,7 @@ func initAgentSandbox(ctx context.Context, rt *runtime.DockerRuntime, cfg *confi
 		ToolPath:    toolPath,
 		ToolsSource: cfg.AgentSandboxToolsSource,
 		OwnerID:     grpcClient.OwnerID,
+		Firewall:    cfg.AgentSandboxFirewall,
 	})
 	if err != nil {
 		return nil, err

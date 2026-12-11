@@ -91,6 +91,12 @@ type Config struct {
 	// path inside the sandbox (volume name or absolute host path). Empty =
 	// auto-detect from the worker's own tool-path mount.
 	AgentSandboxToolsSource string `mapstructure:"agent_sandbox_tools_source"`
+	// AgentSandboxFirewall makes the worker install host firewall rules that
+	// keep sandboxes off the host, private networks and the cloud metadata
+	// endpoint (a one-shot helper container on the host network with
+	// NET_ADMIN). A sandbox is refused while they cannot be installed. Off
+	// leaves the rules to the operator (docs/worker/agent-sandbox-network.md).
+	AgentSandboxFirewall bool `mapstructure:"agent_sandbox_firewall"`
 }
 
 // EgressEnabled reports whether connector containers should route egress
@@ -145,6 +151,7 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("agent_sandbox", false)
 	viper.SetDefault("agent_sandbox_image", "")
 	viper.SetDefault("agent_sandbox_tools_source", "")
+	viper.SetDefault("agent_sandbox_firewall", true)
 
 	var cfg Config
 	if err := viper.Unmarshal(&cfg); err != nil {

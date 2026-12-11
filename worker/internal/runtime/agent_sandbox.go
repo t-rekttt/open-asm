@@ -59,6 +59,11 @@ type AgentSandboxOptions struct {
 	// oasm.worker_id (grpcclient.OwnerID). Evaluated per create: the first-ever
 	// run only has an identity after Join.
 	OwnerID func() string
+	// Firewall makes the worker install host firewall rules that keep
+	// sandboxes off the host, private networks and the metadata endpoint
+	// before the first sandbox starts; a sandbox is refused while they
+	// cannot be installed. Off leaves that to the operator.
+	Firewall bool
 }
 
 // AgentSandboxSpec is the input of BuildAgentSandboxConfig.
@@ -85,7 +90,9 @@ type AgentSandbox struct {
 	cpuQuotaUnsupported bool
 	// network the sandboxes join (ensureAgentSandboxNetwork).
 	network string
-	logger  Logger
+	// firewall installs the sandbox firewall; nil when it is off.
+	firewall *sandboxFirewall
+	logger   Logger
 
 	mu       sync.Mutex
 	sessions map[string]*sandboxSession
@@ -123,7 +130,20 @@ func NewAgentSandbox(ctx context.Context, rt *DockerRuntime, opts AgentSandboxOp
 		cpuQuotaUnsupported: rt.cpuQuotaUnsupported,
 		sessions:            make(map[string]*sandboxSession),
 	}
-	sb.network = ensureAgentSandboxNetwork(ctx, rt.cli, sb.logInfo)
+	var iface string
+	sb.network, iface = ensureAgentSandboxNetwork(ctx, rt.cli, sb.logInfo)
+	if opts.Firewall {
+		sb.firewall = &sandboxFirewall{apply: func(ctx context.Context) error {
+			if iface == "" {
+				return fmt.Errorf("the %s network could not be set up, so its traffic cannot be filtered", agentSandboxNetwork)
+			}
+			if err := applySandboxFirewall(ctx, sb.cli, sb.image, iface); err != nil {
+				return err
+			}
+			sb.logInfo("agent sandbox: firewall rules installed on %s", iface)
+			return nil
+		}}
+	}
 	return sb, nil
 }
 
@@ -462,6 +482,11 @@ func (s *AgentSandbox) ensure(ctx context.Context, sessionID string) (string, er
 func (s *AgentSandbox) create(ctx context.Context, sessionID string) (string, error) {
 	if err := s.ensureImage(ctx); err != nil {
 		return "", err
+	}
+	if s.firewall != nil {
+		if err := s.firewall.ensure(ctx); err != nil {
+			return "", fmt.Errorf("agent sandbox firewall: %w (WORKER_AGENT_SANDBOX_FIREWALL=false leaves the firewall to the operator)", err)
+		}
 	}
 	cfg, hc := BuildAgentSandboxConfig(AgentSandboxSpec{
 		Image:               s.image,
