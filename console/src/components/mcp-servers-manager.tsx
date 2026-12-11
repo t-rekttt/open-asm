@@ -63,6 +63,7 @@ const serverSchema = z.object({
 });
 
 type ServerFormData = z.input<typeof serverSchema>;
+type ServerFormValues = z.output<typeof serverSchema>;
 
 function StatusDot({ status }: { status: MCPServerStatus }) {
   const t = useT();
@@ -132,7 +133,7 @@ function AddServerForm({
     control,
     watch,
     formState: { errors },
-  } = useForm<ServerFormData>({
+  } = useForm<ServerFormData, unknown, ServerFormValues>({
     resolver: zodResolver(serverSchema),
     defaultValues: {
       transport: 'sse',
@@ -160,7 +161,7 @@ function AddServerForm({
     },
   });
 
-  const onSubmit = (data: ServerFormData) => {
+  const onSubmit = (data: ServerFormValues) => {
     const config: MCPServerConfigDto = {
       url: data.url,
       transport: data.transport,

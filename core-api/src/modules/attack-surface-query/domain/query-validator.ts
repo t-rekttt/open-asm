@@ -53,7 +53,7 @@ function fieldsWhere(
 export function zodIssues(issues: ZodIssue[]): AsqIssue[] {
   return issues.slice(0, MAX_ISSUES).map((issue) => ({
     path: issue.path
-      .map((p, i) => (typeof p === 'number' ? `[${p}]` : i === 0 ? p : `.${p}`))
+      .map((p, i) => (typeof p === 'number' ? `[${p}]` : i === 0 ? String(p) : `.${String(p)}`))
       .join(''),
     code: 'INVALID_SHAPE',
     message:
@@ -69,9 +69,10 @@ const MAX_SHAPE_DEPTH = 64;
 
 /**
  * Whether the input is too large to hand to zod. Zod records an issue for
- * every failing entry of a collection and keeps checking after the length
- * cap fails, so one 5 MB array of junk costs hundreds of MB of issue objects
- * (GHSA-mrhx-c7xc-m3w5). A real batch stays far below the budget. Filter
+ * every failing entry of a collection, so one 5 MB array of junk cost
+ * hundreds of MB of issue objects before 4.6.6 (GHSA-mrhx-c7xc-m3w5); this
+ * keeps the cost bounded whatever zod does. A real batch stays far below
+ * the budget. Filter
  * items are skipped: the schema takes them as `unknown`, so zod never looks
  * inside them, and the filter validator caps them itself.
  */

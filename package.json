@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "husky": "^9.1.7",
-    "shadcn": "^4.1.2"
+    "shadcn": "^4.24.1"
   },
   "scripts": {
     "prepare": "husky || true"

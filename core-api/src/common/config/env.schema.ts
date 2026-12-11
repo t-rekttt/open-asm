@@ -20,9 +20,7 @@ const url = (protocols: string[], label: string) =>
     { message: `must be ${label}` },
   );
 
-const boolean = z.enum(['true', 'false'], {
-  errorMap: () => ({ message: 'must be true or false' }),
-});
+const boolean = z.enum(['true', 'false'], { error: 'must be true or false' });
 
 const nonNegativeInt = z.string().regex(/^\d+$/, 'must be a whole number');
 
@@ -30,7 +28,7 @@ const ipList = z.string().superRefine((value, ctx) => {
   const invalid = parseTrustedProxies(value).filter((entry) => !isIpOrCidr(entry));
   if (invalid.length > 0) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `must list IPs or CIDR ranges, not ${invalid.join(', ')}`,
     });
   }
