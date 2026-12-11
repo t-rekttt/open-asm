@@ -28,6 +28,14 @@ func TestApplyDefaultIsolationHardensHostConfig(t *testing.T) {
 	if !slices.Contains(hc.SecurityOpt, "no-new-privileges:true") {
 		t.Fatalf("SecurityOpt must contain no-new-privileges:true, got %v", hc.SecurityOpt)
 	}
+	for _, c := range []string{"MKNOD", "SYS_CHROOT", "SETFCAP"} {
+		if !slices.Contains(hc.CapDrop, c) {
+			t.Fatalf("CapDrop must contain %s, got %v", c, hc.CapDrop)
+		}
+	}
+	if slices.Contains(hc.CapDrop, "NET_RAW") || slices.Contains(hc.CapDrop, "ALL") {
+		t.Fatalf("scanners need NET_RAW; CapDrop = %v", hc.CapDrop)
+	}
 }
 
 // Pre-existing host-config opts (tmpfs caches, per-image persistence volume)

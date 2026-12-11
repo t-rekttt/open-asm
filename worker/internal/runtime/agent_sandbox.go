@@ -70,6 +70,8 @@ type AgentSandboxSpec struct {
 	ToolsTarget string       // tool dir inside the sandbox, first on PATH
 	// CPUQuotaUnsupported drops the CPU limit on daemons without CFS quota (#734).
 	CPUQuotaUnsupported bool
+	// Network the sandbox joins; empty = the default bridge.
+	Network string
 }
 
 // AgentSandbox owns the per-session sandbox containers of one worker.
@@ -81,7 +83,9 @@ type AgentSandbox struct {
 	ownerID     func() string
 	// cpuQuotaUnsupported mirrors DockerRuntime.cpuQuotaUnsupported.
 	cpuQuotaUnsupported bool
-	logger              Logger
+	// network the sandboxes join (ensureAgentSandboxNetwork).
+	network string
+	logger  Logger
 
 	mu       sync.Mutex
 	sessions map[string]*sandboxSession
@@ -109,7 +113,7 @@ func NewAgentSandbox(ctx context.Context, rt *DockerRuntime, opts AgentSandboxOp
 	if ownerID == nil {
 		ownerID = func() string { return "" }
 	}
-	return &AgentSandbox{
+	sb := &AgentSandbox{
 		cli:                 rt.cli,
 		image:               resolveSandboxImage(opts.Image, self),
 		toolsMount:          resolveSandboxToolsMount(opts.ToolsSource, opts.ToolPath, target, self),
@@ -118,7 +122,9 @@ func NewAgentSandbox(ctx context.Context, rt *DockerRuntime, opts AgentSandboxOp
 		logger:              rt.logger,
 		cpuQuotaUnsupported: rt.cpuQuotaUnsupported,
 		sessions:            make(map[string]*sandboxSession),
-	}, nil
+	}
+	sb.network = ensureAgentSandboxNetwork(ctx, rt.cli, sb.logInfo)
+	return sb, nil
 }
 
 // Image returns the resolved sandbox image (for startup logging).
@@ -265,8 +271,12 @@ func BuildAgentSandboxConfig(spec AgentSandboxSpec) (*container.Config, *contain
 		Labels:     labels,
 	}
 	pids := int64(agentSandboxPidsLimit)
+	networkMode := spec.Network
+	if networkMode == "" {
+		networkMode = "bridge"
+	}
 	hc := &container.HostConfig{
-		NetworkMode:    "bridge",
+		NetworkMode:    container.NetworkMode(networkMode),
 		ReadonlyRootfs: true,
 		CapDrop:        []string{"ALL"},
 		SecurityOpt:    []string{"no-new-privileges:true"},
@@ -460,6 +470,7 @@ func (s *AgentSandbox) create(ctx context.Context, sessionID string) (string, er
 		ToolsMount:          s.toolsMount,
 		ToolsTarget:         s.toolsTarget,
 		CPUQuotaUnsupported: s.cpuQuotaUnsupported,
+		Network:             s.network,
 	})
 	name := agentSandboxName(sessionID)
 	resp, err := s.cli.ContainerCreate(ctx, cfg, hc, nil, nil, name)

@@ -707,6 +707,7 @@ func applyDefaultIsolation(hc *container.HostConfig) {
 		limit := iso.PidsLimit
 		hc.Resources.PidsLimit = &limit
 	}
+	hc.CapDrop = append(hc.CapDrop, iso.CapDrop...)
 }
 
 // ErrUpstreamUnroutable is Create's refusal of a routed spec it cannot hold
