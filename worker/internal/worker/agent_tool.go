@@ -129,6 +129,11 @@ func runAgentTool(ctx context.Context, sessionID, ownerID string, run *pb.ToolRu
 		WorkerID:     ownerID,
 		Lane:         execution.AgentLane,
 		DirectEgress: run.GetDirectEgress(),
+		// The pool tenant: a warm agent-lane container is reused only within
+		// this session. A tool run carries no workspace id, and its container
+		// may still hold the previous run's in-band config (credentials) and
+		// files, so reuse across sessions could cross workspaces.
+		WorkspaceID: agentToolTenant(sessionID),
 	}
 	// No JobTimeoutSecondsKey: the manager requires it above the connect
 	// timeout, while the agent budget is shorter. drainAgentTool enforces it.
@@ -272,4 +277,9 @@ func releaseAgentExec(mgr *execution.Manager, proxy *connector.Proxy, execID str
 		done()
 	}
 	proxy.OnConnectorDown(execID)
+}
+
+// agentToolTenant is the warm-pool tenant of an agent tool run.
+func agentToolTenant(sessionID string) string {
+	return "agent-session:" + sessionID
 }

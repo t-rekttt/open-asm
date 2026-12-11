@@ -264,3 +264,20 @@ func TestPoolSweepKeepsBusyAgedContainer(t *testing.T) {
 		t.Fatalf("busy container must survive the sweep, got %v", expired)
 	}
 }
+
+// A warm container is only handed to a run of the same tenant: it may still
+// hold the previous run's in-band config and files.
+func TestPoolAcquireHandleKeepsTenantsApart(t *testing.T) {
+	now := time.Now()
+	p, _ := newPoolForTest(t, now)
+	e := idleEntry("c1", "nuclei", now)
+	e.Tenant = "agent-session:a"
+	p.Add(e)
+
+	if _, ok := p.AcquireHandle("exec-b", "nuclei", "agent-session:b", ""); ok {
+		t.Fatal("another tenant must not get the warm container")
+	}
+	if _, ok := p.AcquireHandle("exec-a", "nuclei", "agent-session:a", ""); !ok {
+		t.Fatal("the same tenant should reuse it")
+	}
+}

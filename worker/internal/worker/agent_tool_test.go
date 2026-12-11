@@ -250,3 +250,9 @@ func TestIsImageSubmitFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentToolTenantIsPerSession(t *testing.T) {
+	if agentToolTenant("s1") == agentToolTenant("s2") || agentToolTenant("s1") == "" {
+		t.Fatal("agent tool runs of different sessions must not share a pool tenant")
+	}
+}
