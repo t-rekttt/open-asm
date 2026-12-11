@@ -1,5 +1,12 @@
 import { WebhookConnector } from './webhook.connector';
 
+// guardedFetch's address policy has its own spec; here it delegates to the
+// global fetch these tests stub.
+jest.mock('@/common/http/guarded-fetch', () => ({
+  ...jest.requireActual<object>('@/common/http/guarded-fetch'),
+  guardedFetch: (input: string, init?: RequestInit) => global.fetch(input, init),
+}));
+
 describe('WebhookConnector', () => {
   const url = 'https://hooks.example.com/webhook';
   let fetchMock: jest.Mock;
@@ -79,9 +86,12 @@ describe('WebhookConnector', () => {
       text: () => Promise.resolve('boom'),
     });
 
-    await expect(
-      new WebhookConnector().push({ url, type: 'integration.test' }),
-    ).rejects.toThrow(`Webhook returned 500 for ${url}: boom`);
+    const push = new WebhookConnector().push({ url, type: 'integration.test' });
+    await expect(push).rejects.toThrow(
+      `Webhook returned 500 for ${new URL(url).origin}`,
+    );
+    // Neither the body nor the URL's path/query (tokens) reaches the user.
+    await expect(push).rejects.not.toThrow('boom');
   });
 
   it('requires url and type', async () => {

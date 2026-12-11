@@ -1,3 +1,4 @@
+import { guardedFetch, urlOrigin } from '@/common/http/guarded-fetch';
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { ConnectorConfig } from './connector.abstract';
@@ -97,7 +98,9 @@ export class WebhookConnector extends NotificationConnector {
       throw new Error('Webhook push requires url and type in config');
     }
 
-    this.logger.log(`Sending webhook event '${type}' to ${url}`);
+    // The URL may carry a token (path or query): only its origin is logged.
+    const target = urlOrigin(url);
+    this.logger.log(`Sending webhook event '${type}' to ${target}`);
 
     const sentAt = new Date().toISOString();
     // Fields are picked one by one: the config also holds the URL, toggles and
@@ -117,7 +120,7 @@ export class WebhookConnector extends NotificationConnector {
       sentAt,
     };
 
-    const response = await fetch(url, {
+    const response = await guardedFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -127,16 +130,16 @@ export class WebhookConnector extends NotificationConnector {
     });
 
     if (!response.ok) {
-      const errorBody = await response.text();
+      // The body stays in the server log: the error reaches the user (the
+      // integration test endpoint), and the URL may point anywhere.
+      const errorBody = (await response.text()).slice(0, 500);
       this.logger.error(
-        `Webhook API error (${url}): ${response.status} — ${errorBody}`,
+        `Webhook API error (${target}): ${response.status} — ${errorBody}`,
       );
-      throw new Error(
-        `Webhook returned ${response.status} for ${url}: ${errorBody}`,
-      );
+      throw new Error(`Webhook returned ${response.status} for ${target}`);
     }
 
-    this.logger.log(`Webhook event '${type}' sent to ${url}`);
+    this.logger.log(`Webhook event '${type}' sent to ${target}`);
   }
 }
 

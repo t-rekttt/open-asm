@@ -1,3 +1,8 @@
+import {
+  assertGuardedUrl,
+  guardedFetch,
+  urlOrigin,
+} from '@/common/http/guarded-fetch';
 import { OnEvent } from '@nestjs/event-emitter';
 import {
   PROJECT_DELETING_EVENT,
@@ -27,7 +32,6 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { firstValueFrom } from 'rxjs';
 import { In, Repository } from 'typeorm';
 import { AgentsApprovalsService } from './agents.approvals';
 import {
@@ -898,31 +902,14 @@ export class AgentsService {
     }
   }
 
+  /**
+   * Cheap pre-check of a user-supplied MCP URL: http(s), and not a literal
+   * address outside the outbound policy. Names are checked when they are
+   * resolved, by guardedFetch.
+   */
   private isSafeUrl(url: string): boolean {
     try {
-      const parsed = new URL(url);
-      const hostname = parsed.hostname.toLowerCase();
-
-      // Block common private/internal addresses (allowing localhost for local MCP servers)
-      if (
-        hostname === '169.254.169.254' || // AWS/Cloud metadata
-        hostname.startsWith('10.') ||
-        hostname.startsWith('192.168.')
-      ) {
-        return false;
-      }
-
-      // More thorough private IP check for 172.16.0.0/12
-      if (hostname.startsWith('172.')) {
-        const parts = hostname.split('.');
-        if (parts.length === 4) {
-          const secondPart = parseInt(parts[1], 10);
-          if (secondPart >= 16 && secondPart <= 31) {
-            return false;
-          }
-        }
-      }
-
+      assertGuardedUrl(new URL(url));
       return true;
     } catch {
       return false;
@@ -1031,7 +1018,7 @@ export class AgentsService {
 
     if (!this.isSafeUrl(server.url)) {
       this.logger.warn(
-        `Blocked potentially unsafe MCP ping URL: ${server.url}`,
+        `Blocked potentially unsafe MCP ping URL: ${urlOrigin(server.url)}`,
       );
       return { status: 'offline' };
     }
@@ -1045,13 +1032,14 @@ export class AgentsService {
         Object.assign(headers, server.headers);
       }
 
-      const res = await firstValueFrom(
-        this.httpService.get(server.url, {
-          headers,
-          timeout: 5000,
-          validateStatus: () => true, // Don't throw for non-2xx status
-        }),
-      );
+      // guardedFetch: the URL is user input, so the ping may only reach the
+      // addresses the outbound policy allows (redirects re-checked).
+      const res = await guardedFetch(server.url, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      // Only the status matters; an SSE endpoint would stream forever.
+      await res.body?.cancel().catch(() => undefined);
 
       const latency = Date.now() - start;
       // Any HTTP response (even 4xx) means the server is reachable

@@ -2,6 +2,13 @@ import { IntegrationType } from '@/common/enums/enum';
 import { GithubConnector } from './github.connector';
 import { GitlabConnector } from './gitlab.connector';
 
+// guardedFetch's address policy has its own spec; here it delegates to the
+// global fetch these tests stub.
+jest.mock('@/common/http/guarded-fetch', () => ({
+  ...jest.requireActual<object>('@/common/http/guarded-fetch'),
+  guardedFetch: (input: string, init?: RequestInit) => global.fetch(input, init),
+}));
+
 type FetchCall = [string, RequestInit];
 
 function jsonResponse(

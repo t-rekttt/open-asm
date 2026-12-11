@@ -1,3 +1,4 @@
+import { createGuardedFetch } from '@/common/http/guarded-fetch';
 import { Injectable, Logger } from '@nestjs/common';
 import { jsonSchema, tool } from 'ai';
 import { createHash } from 'node:crypto';
@@ -100,11 +101,16 @@ export class AgentsMcpService {
     const url = new URL(server.url);
     const headers = server.headers ?? {};
 
+    // The URL is user input: every request (SSE stream included) goes
+    // through guardedFetch, so it only reaches allowed addresses.
+    const fetch = createGuardedFetch();
+
     if (server.transport === 'streamable-http') {
       return new StreamableHTTPClientTransport(url, {
         requestInit: {
           headers,
         },
+        fetch,
       });
     }
 
@@ -112,6 +118,7 @@ export class AgentsMcpService {
       requestInit: {
         headers,
       },
+      fetch,
     });
   }
 

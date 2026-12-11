@@ -1,3 +1,4 @@
+import { guardedFetch } from '@/common/http/guarded-fetch';
 import {
   CreateBucketCommand,
   DeleteObjectCommand,
@@ -981,7 +982,9 @@ export class StorageService implements OnModuleInit {
     }
 
     try {
-      const response = await fetch(url);
+      const response = await guardedFetch(url, undefined, {
+        allowPrivate: [],
+      });
 
       if (!response.ok) {
         throw new NotFoundError('Image not found at the provided URL');

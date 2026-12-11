@@ -1,3 +1,4 @@
+import { guardedFetch } from '@/common/http/guarded-fetch';
 import { Logger } from '@nestjs/common';
 import type { ConnectorConfig } from './connector.abstract';
 import { NotificationConnector } from './connector.abstract';
@@ -57,18 +58,16 @@ export class DiscordConnector extends NotificationConnector {
     }
 
     // The webhook URL embeds its token, so it is never logged.
-    const response = await fetch(webhookUrl, {
+    const response = await guardedFetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
 
     if (!response.ok) {
-      const errorBody = await response.text();
+      const errorBody = (await response.text()).slice(0, 500);
       this.logger.error(`Discord API error: ${response.status} — ${errorBody}`);
-      throw new Error(
-        `Discord webhook returned ${response.status}: ${errorBody}`,
-      );
+      throw new Error(`Discord webhook returned ${response.status}`);
     }
 
     this.logger.log('Discord notification sent successfully');

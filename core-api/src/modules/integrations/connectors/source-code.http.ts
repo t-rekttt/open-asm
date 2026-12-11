@@ -7,6 +7,8 @@
  * can act on from the "Test integration" toast.
  */
 
+import { guardedFetch } from '@/common/http/guarded-fetch';
+
 /** A hung provider must not stall the event-bridge lane or a test request. */
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -27,7 +29,9 @@ export async function providerFetch<T>(
 ): Promise<ProviderResponse<T>> {
   let response: Response;
   try {
-    response = await fetch(url, {
+    // Self-hosted GitLab/GitHub Enterprise URLs are user input: public
+    // addresses only, plus the operator's OUTBOUND_ALLOW_PRIVATE.
+    response = await guardedFetch(url, {
       method: init.method ?? 'GET',
       headers: {
         ...(init.body !== undefined

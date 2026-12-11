@@ -1,5 +1,12 @@
 import { DiscordConnector } from './discord.connector';
 
+// guardedFetch's address policy has its own spec; here it delegates to the
+// global fetch these tests stub.
+jest.mock('@/common/http/guarded-fetch', () => ({
+  ...jest.requireActual<object>('@/common/http/guarded-fetch'),
+  guardedFetch: (input: string, init?: RequestInit) => global.fetch(input, init),
+}));
+
 describe('DiscordConnector', () => {
   const webhookUrl = 'https://discord.com/api/webhooks/1/token';
   let fetchMock: jest.Mock;
@@ -32,9 +39,10 @@ describe('DiscordConnector', () => {
   it('throws on a non-2xx response', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 400, text: () => Promise.resolve('bad') });
 
-    await expect(new DiscordConnector().push({ webhookUrl, text: 'hi' })).rejects.toThrow(
-      'Discord webhook returned 400: bad',
-    );
+    const push = new DiscordConnector().push({ webhookUrl, text: 'hi' });
+    await expect(push).rejects.toThrow('Discord webhook returned 400');
+    // The response body is logged, never returned: the error reaches users.
+    await expect(push).rejects.not.toThrow('bad');
   });
 
   it('requires webhookUrl and text', async () => {

@@ -2,6 +2,8 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import type { LanguageModel } from 'ai';
+
+import { createGuardedFetch } from '@/common/http/guarded-fetch';
 import type { ProviderModelDto } from './dto/llm-config.dto';
 import { LLMProvider, ReasoningEffort } from './enums/agent.enums';
 import type { ModelReasoning } from './shared/models-dev';
@@ -31,6 +33,9 @@ export interface LLMProviderSupported {
 
 // --- Helpers ---
 
+/** fetch for user-supplied endpoints (see guarded-fetch.ts) */
+const guardedFetch = createGuardedFetch();
+
 const sorted = (models: FetchedModel[]) =>
   models.sort((a, b) => a.name.localeCompare(b.name));
 
@@ -39,11 +44,12 @@ const FETCH_TIMEOUT_MS = 10_000;
 async function fetchJson<T>(
   url: string,
   init?: RequestInit,
+  fetcher: typeof fetch = fetch,
 ): Promise<T | null> {
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    const res = await fetch(url, {
+    const res = await fetcher(url, {
       ...init,
       signal: init?.signal
         ? combineAbortSignals(init.signal, controller.signal)
@@ -205,23 +211,6 @@ const fetchOpenCodeGoModels: LLMModelsFetcher = async (apiKey) => {
   return sorted(models.map((m) => ({ id: m.id, name: m.name ?? m.id })));
 };
 
-/** Known private / loopback / link-local address prefixes. */
-const PRIVATE_IP_PATTERNS = [
-  /^127\./,
-  /^10\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^192\.168\./,
-  /^0\./,
-  /^169\.254\./,
-  /^::1$/,
-  /^fc00:/i,
-  /^fe80:/i,
-];
-
-function isPrivateHost(hostname: string): boolean {
-  return PRIVATE_IP_PATTERNS.some((pattern) => pattern.test(hostname));
-}
-
 const fetchCustomProviderModels: LLMModelsFetcher = async (apiKey, baseURL) => {
   if (!baseURL) return [];
 
@@ -237,20 +226,19 @@ const fetchCustomProviderModels: LLMModelsFetcher = async (apiKey, baseURL) => {
     return [];
   }
 
-  // Block SSRF: reject private, loopback, link-local hosts
-  if (isPrivateHost(parsed.hostname)) {
-    return [];
-  }
-
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
   if (apiKey && apiKey !== 'not_set') {
     headers['Authorization'] = `Bearer ${apiKey}`;
   }
+  // SSRF: guardedFetch connects only to public addresses (plus the
+  // operator's OUTBOUND_ALLOW_PRIVATE, e.g. Ollama on the host), checked at
+  // connect time; the old hostname regex let `localhost` and DNS names by.
   const json = await fetchJson<{ data: Array<{ id: string; name?: string }> }>(
     `${baseURL.replace(/\/$/, '')}/models`,
     { headers, redirect: 'manual' },
+    guardedFetch,
   );
   return json
     ? sorted(json.data.map((m) => ({ id: m.id, name: m.name ?? m.id })))
@@ -348,6 +336,8 @@ export const llmProviderSupported: LLMProviderSupported[] = [
       createOpenAI({
         apiKey: !apiKey || apiKey === 'not_set' ? 'not_required' : apiKey,
         baseURL,
+        // The endpoint is user input: same address policy as listing models.
+        fetch: guardedFetch,
       }).chat(model),
     fetchModels: fetchCustomProviderModels,
     isAcceptCustomApiUrl: true,
