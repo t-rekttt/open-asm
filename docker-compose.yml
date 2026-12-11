@@ -160,9 +160,13 @@ services:
       options:
         max-size: 10m
         max-file: '3'
+    # Password auth over TCP even on a data volume first created with
+    # POSTGRES_HOST_AUTH_METHOD=trust (docker/postgres/pg_hba.conf).
+    command: ['postgres', '-c', 'hba_file=/etc/postgresql/pg_hba.conf']
     volumes:
       # pg18 images keep PGDATA in /var/lib/postgresql/18/docker; mount the parent.
       - pgdata:/var/lib/postgresql:rw
+      - ./docker/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     # Loopback only: agent sandboxes on a shared worker must not reach the
     # database through the Docker bridge gateway. Password auth (scram) for
     # network clients; set POSTGRES_PASSWORD in core-api/.env.
