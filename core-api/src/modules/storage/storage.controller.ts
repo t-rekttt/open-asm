@@ -1,5 +1,5 @@
-import { Roles, UserContext } from '@/common/decorators/app.decorator';
-import { Role } from '@/common/enums/enum';
+import { Admin } from '../admin/admin.decorator';
+import { UserContext } from '@/common/decorators/app.decorator';
 import type { UserContextPayload } from '@/common/interfaces/app.interface';
 import {
   Body,
@@ -51,7 +51,8 @@ export class StorageController {
     description: 'Invalid file name, extension, or bucket',
   })
   @ApiResponse({ status: 403, description: 'Bucket is not accessible' })
-  @Roles(Role.ADMIN)
+  // @Admin, not @Roles(ADMIN): the admin IP allow-list applies here too.
+  @Admin()
   async presignUpload(
     @Body() dto: PresignUploadRequestDto,
   ): Promise<PresignUploadResponseDto> {

@@ -1,3 +1,6 @@
+import { requestClientIp } from '@/common/config/trusted-proxies';
+import { AUTH_CLIENT_IP_HEADER } from './auth-client-ip';
+import { matchesHookPath } from './auth-hook-path';
 import {
   AFTER_HOOK_KEY,
   AUTH_INSTANCE_KEY,
@@ -132,6 +135,13 @@ export class AuthModule implements NestModule, OnModuleInit {
         req.url = req.originalUrl;
         req.baseUrl = '';
 
+        // Hooks only see a fetch Request (no socket), so the client IP the
+        // API trusts (TRUSTED_PROXIES-aware) travels in a header set here.
+        // Whatever the client sent under that name is dropped first.
+        delete req.headers[AUTH_CLIENT_IP_HEADER];
+        const clientIp = requestClientIp(req);
+        if (clientIp) req.headers[AUTH_CLIENT_IP_HEADER] = clientIp;
+
         return handler(req, res);
       });
     this.logger.log(
@@ -154,7 +164,7 @@ export class AuthModule implements NestModule, OnModuleInit {
           await originalHook(ctx);
         }
 
-        if (hookPath === ctx.path) {
+        if (matchesHookPath(hookPath as string, ctx.path)) {
           // Bound to the provider so hooks can use their injected services
           await providerMethod.call(instance, ctx);
         }

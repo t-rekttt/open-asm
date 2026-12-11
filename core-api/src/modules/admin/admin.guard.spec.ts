@@ -1,6 +1,7 @@
 import { ROLE_METADATA_KEY } from '@/common/constants/app.constants';
 import { Role } from '@/common/enums/enum';
 import type { ExecutionContext } from '@nestjs/common';
+import type { ModuleRef } from '@nestjs/core';
 import { ForbiddenException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { AdminController } from './admin.controller';
@@ -44,9 +45,12 @@ describe('AdminGuard', () => {
 
   beforeEach(() => {
     isAdminIpAllowed = jest.fn();
-    guard = new AdminGuard({
+    const systemConfigs = {
       isAdminIpAllowed,
-    } as unknown as SystemConfigsService);
+    } as unknown as SystemConfigsService;
+    guard = new AdminGuard({
+      get: () => systemConfigs,
+    } as unknown as ModuleRef);
   });
 
   afterEach(() => {

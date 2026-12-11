@@ -353,6 +353,7 @@ const CROSS_MODULE_IMPORTS = [
   'modules/statistic -> modules/vulnerabilities',
   'modules/statistic -> modules/workflows',
   'modules/statistic -> modules/workspaces',
+  'modules/storage -> modules/admin',
   'modules/storage -> modules/workspaces',
   'modules/targets -> modules/assets',
   'modules/targets -> modules/audit',

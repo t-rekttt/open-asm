@@ -1,6 +1,7 @@
 import { requestClientIp } from '@/common/config/trusted-proxies';
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
 import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import type { IncomingMessage } from 'node:http';
 import { SystemConfigsService } from './system-configs/system-configs.service';
 
@@ -14,7 +15,14 @@ import { SystemConfigsService } from './system-configs/system-configs.service';
  */
 @Injectable()
 export class AdminGuard implements CanActivate {
-  constructor(private readonly systemConfigsService: SystemConfigsService) {}
+  // Resolved lazily from the whole app, not injected: a module that
+  // SystemConfigsModule itself imports (StorageModule) can then use
+  // `@Admin()` without an import cycle.
+  constructor(private readonly moduleRef: ModuleRef) {}
+
+  private get systemConfigsService(): SystemConfigsService {
+    return this.moduleRef.get(SystemConfigsService, { strict: false });
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<IncomingMessage>();
