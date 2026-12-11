@@ -63,8 +63,54 @@ export function zodIssues(issues: ZodIssue[]): AsqIssue[] {
   }));
 }
 
+/** Most array entries and object keys zod may be handed, filter items aside. */
+export const MAX_SHAPE_NODES = 10_000;
+const MAX_SHAPE_DEPTH = 64;
+
+/**
+ * Whether the input is too large to hand to zod. Zod records an issue for
+ * every failing entry of a collection and keeps checking after the length
+ * cap fails, so one 5 MB array of junk costs hundreds of MB of issue objects
+ * (GHSA-mrhx-c7xc-m3w5). A real batch stays far below the budget. Filter
+ * items are skipped: the schema takes them as `unknown`, so zod never looks
+ * inside them, and the filter validator caps them itself.
+ */
+function exceedsShapeBudget(input: unknown): boolean {
+  let nodes = 0;
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: input, depth: 0 }];
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!;
+    if (typeof value !== 'object' || value === null) continue;
+    if (depth >= MAX_SHAPE_DEPTH) return true;
+    if (Array.isArray(value)) {
+      nodes += value.length;
+      if (nodes > MAX_SHAPE_NODES) return true;
+      for (const item of value) stack.push({ value: item, depth: depth + 1 });
+      continue;
+    }
+    const record = value as Record<string, unknown>;
+    const isFilter = 'logic' in record && 'items' in record;
+    for (const key in record) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+      if (++nodes > MAX_SHAPE_NODES) return true;
+      if (isFilter && key === 'items') continue;
+      stack.push({ value: record[key], depth: depth + 1 });
+    }
+  }
+  return false;
+}
+
 /** Parses the raw input with zod; throws INVALID_QUERY with every issue. */
 export function parseBatch(input: unknown): QueryBatchInput {
+  if (exceedsShapeBudget(input)) {
+    throw invalidQuery([
+      {
+        path: '',
+        code: 'LIMIT_EXCEEDED',
+        message: `query too large: at most ${MAX_SHAPE_NODES} list entries and keys, nested ${MAX_SHAPE_DEPTH} deep`,
+      },
+    ]);
+  }
   const parsed = QueryBatchSchema.safeParse(input);
   if (!parsed.success) throw invalidQuery(zodIssues(parsed.error.issues));
   return parsed.data;

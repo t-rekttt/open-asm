@@ -3,7 +3,7 @@ import { AsqError } from './query-errors';
 import { assertWithinBudget, estimateCost } from './query-cost';
 import { limitsFor } from './query-limits';
 import type { QueryScope } from './query.types';
-import { parseBatch, validateBatch } from './query-validator';
+import { MAX_SHAPE_NODES, parseBatch, validateBatch } from './query-validator';
 
 const NOW = new Date('2026-11-18T07:00:00.000Z');
 const ALL: QueryScope = { workspaceId: 'w1', permissions: ['*'], caller: 'http' };
@@ -33,6 +33,32 @@ describe('parseBatch', () => {
     expect(() => parseBatch({ queries: {} })).toThrow(AsqError);
     const many = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`q${i}`, { from: 'hosts' }]));
     expect(() => parseBatch({ queries: many })).toThrow(AsqError);
+  });
+
+  it('refuses an oversized input before zod walks it', () => {
+    const select = new Array(MAX_SHAPE_NODES + 1).fill(1);
+    const issues = issuesOf(() => parseBatch({ queries: { a: { from: 'hosts', select } } }));
+    expect(issues).toEqual([expect.objectContaining({ code: 'LIMIT_EXCEEDED' })]);
+
+    const include: Record<string, unknown> = {};
+    for (let i = 0; i <= MAX_SHAPE_NODES; i++) include[`r${i}`] = {};
+    expect(issuesOf(() => parseBatch({ queries: { a: { from: 'hosts', include } } }))[0].code).toBe(
+      'LIMIT_EXCEEDED',
+    );
+
+    let deep: Record<string, unknown> = {};
+    for (let i = 0; i < 100; i++) deep = { include: { x: deep } };
+    expect(issuesOf(() => parseBatch({ queries: { a: { from: 'hosts', ...deep } } }))[0].code).toBe(
+      'LIMIT_EXCEEDED',
+    );
+  });
+
+  it('leaves filter items to the filter validator', () => {
+    const items = Array.from({ length: MAX_SHAPE_NODES + 1 }, () => ({ field: 'value', op: 'eq', value: 'a' }));
+    const issues = issuesOf(() =>
+      parseBatch({ queries: { a: { from: 'hosts', where: { logic: 'and', items } } } }),
+    );
+    expect(issues.map((i) => i.code)).not.toContain('LIMIT_EXCEEDED');
   });
 
   it('refuses paths that are not dotted identifiers', () => {
