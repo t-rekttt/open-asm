@@ -24,6 +24,10 @@ import {
   DEFAULT_PORT,
 } from './common/constants/app.constants';
 import { assertDeploymentSecrets } from './common/config/deployment-secrets';
+import {
+  grpcReflectionEnabled,
+  grpcServerCredentials,
+} from './common/config/grpc-server';
 import { assertEncryptionKeys } from './common/utils/encryption.util';
 import { mergeBetterAuthSpec } from './common/utils/merge-better-auth.util';
 async function bootstrap() {
@@ -99,7 +103,9 @@ async function bootstrap() {
         defaults: true,
         oneofs: true,
       },
+      credentials: grpcServerCredentials(),
       onLoadPackageDefinition: (pkg, server) => {
+        if (!grpcReflectionEnabled()) return;
         const reflection = new ReflectionService(pkg);
         reflection.addToServer(server);
       },

@@ -1388,8 +1388,9 @@ export class WorkersService {
       exitCode: result.exitCode,
     });
 
-    Logger.log(
-      `[handleRemoteExecuteResult] Publishing to ${channel}: ${payload.substring(0, 100)}`,
+    // Metadata only: the data is command output, which can carry secrets.
+    Logger.debug(
+      `[handleRemoteExecuteResult] Publishing ${result.data.length} bytes (type ${result.type}) to ${channel}`,
       'WorkersService',
     );
 

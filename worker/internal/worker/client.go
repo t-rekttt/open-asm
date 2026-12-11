@@ -81,7 +81,14 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 
 	var dialOpts []grpc.DialOption
 	if cfg.TLS.Enabled {
-		dialOpts = append(dialOpts, grpcclient.WithTLS())
+		tlsOpt, err := grpcclient.WithTLSConfig(cfg.TLS)
+		if err != nil {
+			log.ErrorE("Invalid TLS settings for core-api", err)
+			return
+		}
+		dialOpts = append(dialOpts, tlsOpt)
+	} else if cfg.TLS.CAFile != "" || cfg.TLS.CertFile != "" {
+		log.Warning("TLS files are set but WORKER_TLS_ENABLED is off: dialing core-api in plaintext")
 	}
 	grpcClient, err := grpcclient.NewClient(cfg.ApiKey, fmt.Sprintf("%s:%d", cfg.GrpcHost, cfg.GrpcPort), cfg.ToolPath, log, dialOpts...)
 	if err != nil {
