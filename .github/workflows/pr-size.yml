@@ -31,7 +31,7 @@ jobs:
       ENFORCE: 'false'
     steps:
       - name: Check PR size
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const SOFT_LINES = 1200;  // above this: warning comment
