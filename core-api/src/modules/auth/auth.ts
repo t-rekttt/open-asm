@@ -100,7 +100,7 @@ export const auth: unknown = betterAuth({
     window: RATE_LIMIT_WINDOW_SECONDS,
     max: 100,
     // Counted in Redis, so every API replica shares one budget per client
-    customStorage: createRateLimitStorage(authRedis, RATE_LIMIT_WINDOW_SECONDS),
+    customStorage: createRateLimitStorage(authRedis),
     modelName: 'auth-rate-limit',
   },
   emailAndPassword: {

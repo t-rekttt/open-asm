@@ -99,8 +99,5 @@ export function apiRateLimitMiddlewareFromEnv(): Middleware | null {
   const settings = apiRateLimitSettings();
   if (settings.max === 0) return null;
   const redis = createSessionRedis(process.env.REDIS_URL);
-  return createApiRateLimitMiddleware(
-    settings,
-    createRateLimitStorage(redis, settings.windowSeconds),
-  );
+  return createApiRateLimitMiddleware(settings, createRateLimitStorage(redis));
 }

@@ -41,6 +41,7 @@ Wires the better-auth instance into Nest: it mounts the handler on `/api/auth/*`
 - Deleting a token writes a `session:revoked:<token>` marker. A Lua script refuses to re-cache while the marker exists. Keep this when changing revocation.
 - `active-sessions-<userId>` is always answered from the database. Verification keys are never cached.
 - A Redis failure must never fail auth: reads fall back to the database, and write/delete errors are only logged. The connection uses `enableOfflineQueue: false` and a 500 ms command timeout.
+- better-auth >= 1.7 also requires `getAndDelete` (a cached token is read, then revoked like `delete`; verification keys read as absent) and `increment` (an atomic counter under `session:counter:`; it throws on a Redis failure, since its callers are replay guards). Neither is reached with today's options. The rate-limit storage must keep a single atomic `consume`: 1.7 dropped the `get`/`set` shape.
 
 ## Data model
 

@@ -11,16 +11,16 @@ overrides:
   launch-editor: ^2.14.2
   shell-quote: ^1.11.0
   follow-redirects: ^1.16.1
-  hono: ^4.13.11
-  "@hono/node-server": ^1.19.15
-  dompurify: ^3.4.16
+  hono: ^4.13.16
+  "@hono/node-server": ^1.19.18
+  dompurify: ^3.4.18
   source-map-js: ^1.2.2
   proxy-addr: ^2.0.8
   piscina@4: ^4.9.4
   ip-address: ^10.7.1
   brace-expansion@1: ^1.1.21
   brace-expansion@2: ^2.1.7
-  undici@7: ^7.29.1
+  undici@7: ^7.30.1
   fast-uri@3: ^3.1.7
   baseline-browser-mapping: ^2.11.0
   # orval pins js-yaml to exactly 4.3.0; keep until orval moves past it.
@@ -28,6 +28,13 @@ overrides:
   browserslist: ^4.28.7
   mermaid: ^11.16.1
   postcss: ^8.5.23
+  multer@2: ^2.5.0
+  qs@6: ^6.16.1
+  seroval@1: ^1.6.11
+  cross-spawn@7: ^7.1.0
+  protobufjs@7: ^7.6.6
+  ws@8: ^8.23.0
+  terser@5: ^5.51.3
   # Cross-major: the parent's latest release still asks for the vulnerable
   # major. Checked against the calls the parent makes; keep the caret, since
   # linkify-it 6 drops the default export and uuid 12+ is ESM-only.
@@ -37,6 +44,17 @@ overrides:
   # unused). auto-install-peers kept re-linking a stale solid-js@1.9.14 from
   # the lockfile, which pulls in seroval 1.5.x.
   "better-auth>solid-js": "-"
+  # Same for optional peers auto-install-peers would add but nothing loads:
+  # the app runs on Postgres (better-auth/adapters/mongodb and typeorm's
+  # mongodb driver are never imported) and the console tests run on jsdom.
+  # The pulled-in mongodb 6 and happy-dom 20 carry open advisories.
+  "better-auth>mongodb": "-"
+  "@better-auth/mongo-adapter>mongodb": "-"
+  "typeorm>mongodb": "-"
+  "vitest>happy-dom": "-"
+  # Cross-minor (0.x): mermaid 11 still asks for katex ^0.16 and only calls
+  # renderToString(tex, { throwOnError, displayMode, output }), unchanged in 0.19.
+  katex@0: ^0.19.1 # mermaid@11
 
 # streamdown's published types import shiki, but it lists shiki only as a
 # devDependency, so they type-check against whichever shiki pnpm hoists (a

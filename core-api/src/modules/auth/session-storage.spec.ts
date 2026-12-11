@@ -247,6 +247,48 @@ describe('createSessionStorage', () => {
     });
   });
 
+  describe('getAndDelete', () => {
+    it('returns a cached session and revokes it', async () => {
+      fake.store.set(TOKEN_KEY, '{"cached":true}');
+
+      await expect(storage.getAndDelete('tok')).resolves.toBe(
+        '{"cached":true}',
+      );
+
+      expect(fake.store.has(TOKEN_KEY)).toBe(false);
+      expect(fake.store.has(REVOKED_KEY)).toBe(true);
+    });
+
+    it('reads verification keys as absent', async () => {
+      await expect(storage.getAndDelete('verification:abc')).resolves.toBeNull();
+      expect(fake.redis.get).not.toHaveBeenCalled();
+      expect(fake.redis.multi).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('increment', () => {
+    it('counts under its own prefix with the TTL rounded up', async () => {
+      fake.redis.eval.mockResolvedValueOnce(1);
+
+      await expect(storage.increment('dpop-proof:x', 2.5)).resolves.toBe(1);
+
+      expect(fake.redis.eval).toHaveBeenCalledWith(
+        expect.stringContaining('INCR'),
+        1,
+        `${SESSION_KEY_PREFIX}counter:dpop-proof:x`,
+        3,
+      );
+    });
+
+    it('fails instead of guessing a count while Redis is unreachable', async () => {
+      fake.redis.eval.mockRejectedValueOnce(new Error('connection lost'));
+
+      await expect(storage.increment('dpop-proof:x', 60)).rejects.toThrow(
+        'connection lost',
+      );
+    });
+  });
+
   it('ignores verification keys', async () => {
     await storage.set('verification:abc', 'value', 60);
     await storage.delete('verification:abc');

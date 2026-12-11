@@ -19,12 +19,20 @@ export const SESSION_CACHE_TTL_SECONDS = 5 * 60;
 const ACTIVE_SESSIONS_PREFIX = 'active-sessions-';
 const VERIFICATION_PREFIX = 'verification:';
 const REVOKED_PREFIX = 'revoked:';
+const COUNTER_PREFIX = 'counter:';
 
 // Writes a token entry only while the token carries no revocation marker.
 const SET_UNLESS_REVOKED = `
 if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
 return 1
+`;
+
+// Counts one hit; the TTL is set only when the counter is created.
+const INCREMENT = `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return count
 `;
 
 /** The `{ session, user }` entry Better Auth caches per session token. */
@@ -150,7 +158,7 @@ export function createSessionStorage(
     }
   }
 
-  return {
+  const storage: SecondaryStorage = {
     async get(key) {
       if (key.startsWith(VERIFICATION_PREFIX)) return null;
       if (key.startsWith(ACTIVE_SESSIONS_PREFIX)) {
@@ -179,6 +187,30 @@ export function createSessionStorage(
       await cacheToken(key, value, ttl ?? SESSION_CACHE_TTL_SECONDS);
     },
 
+    // Better Auth reads one-time values (verifications) through this. They
+    // stay in the database here, so their keys read as absent; a session
+    // token is read like `get` and then revoked like `delete`.
+    async getAndDelete(key) {
+      if (isIgnored(key)) return null;
+      const value = await storage.get(key);
+      await storage.delete(key);
+      return value;
+    },
+
+    // Better Auth counts replay guards and rate limits through this. Neither
+    // uses this storage today (verifications stay in the database, the rate
+    // limiter has its own storage), so a Redis failure throws rather than
+    // let a replay through on a made-up count.
+    async increment(key, ttl) {
+      const count = await redis.eval(
+        INCREMENT,
+        1,
+        `${SESSION_KEY_PREFIX}${COUNTER_PREFIX}${key}`,
+        Math.max(1, Math.ceil(ttl)),
+      );
+      return Number(count);
+    },
+
     async delete(key) {
       if (isIgnored(key)) return;
       try {
@@ -195,4 +227,5 @@ export function createSessionStorage(
       }
     },
   };
+  return storage;
 }

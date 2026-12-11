@@ -1,10 +1,9 @@
 import { Logger } from '@nestjs/common';
-import type { BetterAuthRateLimitStorage, RateLimit } from 'better-auth';
+import type { BetterAuthRateLimitStorage } from 'better-auth';
 import type { Redis } from 'ioredis';
 
 /** Prefix of every key the auth rate limiter writes to Redis. */
 export const RATE_LIMIT_KEY_PREFIX = 'auth-rate-limit:';
-const RECORD_PREFIX = `${RATE_LIMIT_KEY_PREFIX}record:`;
 
 /** Entries the in-memory fallback holds before it drops the oldest. */
 const MAX_FALLBACK_ENTRIES = 10_000;
@@ -24,18 +23,14 @@ const logger = new Logger('RateLimitStorage');
  * better-auth rate-limit storage in Redis, so every API replica draws on one
  * budget per client and path instead of each counting its own.
  *
- * `consume` counts and decides in one atomic script, which is the path
- * better-auth takes whenever a storage has it. While Redis is unreachable it
- * counts in this process, so the limit degrades to per-instance (the old
- * in-memory behaviour) instead of failing auth requests or lifting the limit.
- *
- * `get` and `set` back better-auth's non-atomic fallback, used only for a
- * storage without `consume`. They keep its JSON records, apart from the
- * counters, for `windowSeconds`.
+ * `consume` counts and decides in one atomic script; better-auth (>= 1.7)
+ * accepts no other shape, since a separate read and write lets concurrent
+ * requests all pass on a stale count. While Redis is unreachable it counts in
+ * this process, so the limit degrades to per-instance (the old in-memory
+ * behaviour) instead of failing auth requests or lifting the limit.
  */
 export function createRateLimitStorage(
-  redis: Pick<Redis, 'eval' | 'get' | 'set'>,
-  windowSeconds: number,
+  redis: Pick<Redis, 'eval'>,
 ): BetterAuthRateLimitStorage {
   const fallback = new Map<string, { count: number; resetAt: number }>();
 
@@ -81,29 +76,6 @@ export function createRateLimitStorage(
       if (count <= rule.max) return { allowed: true, retryAfter: null };
       const retryMs = remainingMs > 0 ? remainingMs : windowMs;
       return { allowed: false, retryAfter: Math.ceil(retryMs / 1000) };
-    },
-
-    async get(key) {
-      try {
-        const raw = await redis.get(`${RECORD_PREFIX}${key}`);
-        return raw ? (JSON.parse(raw) as RateLimit) : null;
-      } catch (error) {
-        logger.warn(`Rate limit read failed: ${String(error)}`);
-        return null;
-      }
-    },
-
-    async set(key, value) {
-      try {
-        await redis.set(
-          `${RECORD_PREFIX}${key}`,
-          JSON.stringify(value),
-          'EX',
-          windowSeconds,
-        );
-      } catch (error) {
-        logger.warn(`Rate limit write failed: ${String(error)}`);
-      }
     },
   };
 }
