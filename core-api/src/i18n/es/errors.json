@@ -9,7 +9,6 @@
   "analysisAlreadyRunningVulnerability": "Ya hay un análisis en curso para esta vulnerabilidad",
   "anotherOpenIssueAlreadyTracksSame": "Otra incidencia abierta ya sigue el mismo grupo; vincula sus recursos allí",
   "apiKeyIdNotFound": "No se encontró la clave de API con ID {id}",
-  "apiKeyKeyNotFound": "No se encontró la clave de API {key}",
   "apiKeyRequired": "Se requiere una clave de API para {provider}",
   "approvalNotFound": "Aprobación no encontrada",
   "assetNotFound": "Activo \"{missing}\" no encontrado",
@@ -298,5 +297,7 @@
   "workspaceIdRequired": "El ID del workspace es obligatorio",
   "workspaceMemberNotFound": "Miembro del workspace no encontrado",
   "workspaceNotFound": "Workspace no encontrado",
-  "workspaceOwnerCannotModified": "El propietario del workspace no se puede modificar"
+  "workspaceOwnerCannotModified": "El propietario del workspace no se puede modificar",
+  "apiKeyNotFound": "No se encontró la clave de API",
+  "jobAlreadyFinished": "El job ya está {status}"
 }

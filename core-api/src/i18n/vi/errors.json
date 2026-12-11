@@ -9,7 +9,6 @@
   "analysisAlreadyRunningVulnerability": "Đang có phân tích chạy cho lỗ hổng này",
   "anotherOpenIssueAlreadyTracksSame": "Một issue đang mở khác đã theo dõi cùng nhóm này; hãy liên kết tài nguyên vào issue đó",
   "apiKeyIdNotFound": "Không tìm thấy API key có ID {id}",
-  "apiKeyKeyNotFound": "Không tìm thấy API key {key}",
   "apiKeyRequired": "{provider} yêu cầu API key",
   "approvalNotFound": "Không tìm thấy yêu cầu phê duyệt",
   "assetNotFound": "Không tìm thấy tài sản \"{missing}\"",
@@ -298,5 +297,7 @@
   "workspaceIdRequired": "Workspace ID là bắt buộc",
   "workspaceMemberNotFound": "Không tìm thấy thành viên workspace",
   "workspaceNotFound": "Không tìm thấy workspace",
-  "workspaceOwnerCannotModified": "Không thể thay đổi chủ sở hữu workspace"
+  "workspaceOwnerCannotModified": "Không thể thay đổi chủ sở hữu workspace",
+  "apiKeyNotFound": "Không tìm thấy API key",
+  "jobAlreadyFinished": "Job đã ở trạng thái {status}"
 }

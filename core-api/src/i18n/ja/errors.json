@@ -9,7 +9,6 @@
   "analysisAlreadyRunningVulnerability": "この脆弱性の分析はすでに実行中です",
   "anotherOpenIssueAlreadyTracksSame": "同じグループを追跡している未対応の課題がすでにあります。そちらにリソースをリンクしてください",
   "apiKeyIdNotFound": "ID {id} の API キーが見つかりません",
-  "apiKeyKeyNotFound": "キー {key} の API キーが見つかりません",
   "apiKeyRequired": "{provider} には API キーが必要です",
   "approvalNotFound": "承認が見つかりません",
   "assetNotFound": "アセット「{missing}」が見つかりません",
@@ -298,5 +297,7 @@
   "workspaceIdRequired": "ワークスペース ID は必須です",
   "workspaceMemberNotFound": "ワークスペースメンバーが見つかりません",
   "workspaceNotFound": "ワークスペースが見つかりません",
-  "workspaceOwnerCannotModified": "ワークスペースのオーナーは変更できません"
+  "workspaceOwnerCannotModified": "ワークスペースのオーナーは変更できません",
+  "apiKeyNotFound": "API キーが見つかりません",
+  "jobAlreadyFinished": "ジョブはすでに {status} です"
 }

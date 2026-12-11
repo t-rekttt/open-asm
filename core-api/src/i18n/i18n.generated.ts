@@ -1851,7 +1851,6 @@ export type I18nTranslations = {
         "analysisAlreadyRunningVulnerability": string;
         "anotherOpenIssueAlreadyTracksSame": string;
         "apiKeyIdNotFound": string;
-        "apiKeyKeyNotFound": string;
         "apiKeyRequired": string;
         "approvalNotFound": string;
         "assetNotFound": string;
@@ -2141,6 +2140,8 @@ export type I18nTranslations = {
         "workspaceMemberNotFound": string;
         "workspaceNotFound": string;
         "workspaceOwnerCannotModified": string;
+        "apiKeyNotFound": string;
+        "jobAlreadyFinished": string;
     };
     "files": {
         "grid.folders": string;

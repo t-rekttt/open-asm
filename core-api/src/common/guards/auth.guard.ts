@@ -159,8 +159,11 @@ export class AuthGuard implements CanActivate {
     userRole: string | null | undefined,
   ) {
     if (!rolesAccepted?.length) return;
-    if (!userRole || !(rolesAccepted as string[]).includes(userRole)) {
-      throw new ForbiddenException(`Role ${userRole ?? 'none'} cannot access`);
+    if (!userRole) {
+      throw new ForbiddenException('Access denied');
+    }
+    if (!(rolesAccepted as string[]).includes(userRole)) {
+      throw new ForbiddenException(`Role ${userRole} cannot access`);
     }
   }
 }

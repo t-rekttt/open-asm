@@ -9,7 +9,6 @@
   "analysisAlreadyRunningVulnerability": "Анализ этой уязвимости уже выполняется",
   "anotherOpenIssueAlreadyTracksSame": "Эту же группу уже отслеживает другая открытая задача; привяжите ресурсы к ней",
   "apiKeyIdNotFound": "API-ключ с ID {id} не найден",
-  "apiKeyKeyNotFound": "API-ключ {key} не найден",
   "apiKeyRequired": "Для {provider} требуется API-ключ",
   "approvalNotFound": "Одобрение не найдено",
   "assetNotFound": "Актив \"{missing}\" не найден",
@@ -298,5 +297,7 @@
   "workspaceIdRequired": "Требуется ID рабочего пространства",
   "workspaceMemberNotFound": "Участник рабочего пространства не найден",
   "workspaceNotFound": "Рабочее пространство не найдено",
-  "workspaceOwnerCannotModified": "Владельца рабочего пространства нельзя изменить"
+  "workspaceOwnerCannotModified": "Владельца рабочего пространства нельзя изменить",
+  "apiKeyNotFound": "API-ключ не найден",
+  "jobAlreadyFinished": "Задание уже в состоянии {status}"
 }

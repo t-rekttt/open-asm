@@ -9,7 +9,6 @@
   "analysisAlreadyRunningVulnerability": "이 취약점에 대한 분석이 이미 실행 중입니다",
   "anotherOpenIssueAlreadyTracksSame": "같은 그룹을 추적하는 열린 이슈가 이미 있습니다. 해당 이슈에 리소스를 연결하세요",
   "apiKeyIdNotFound": "ID가 {id}인 API 키를 찾을 수 없습니다",
-  "apiKeyKeyNotFound": "키가 {key}인 API 키를 찾을 수 없습니다",
   "apiKeyRequired": "{provider}에는 API 키가 필요합니다",
   "approvalNotFound": "승인을 찾을 수 없습니다",
   "assetNotFound": "자산 \"{missing}\"을(를) 찾을 수 없습니다",
@@ -298,5 +297,7 @@
   "workspaceIdRequired": "워크스페이스 ID는 필수입니다",
   "workspaceMemberNotFound": "워크스페이스 멤버를 찾을 수 없습니다",
   "workspaceNotFound": "워크스페이스를 찾을 수 없습니다",
-  "workspaceOwnerCannotModified": "워크스페이스 소유자는 수정할 수 없습니다"
+  "workspaceOwnerCannotModified": "워크스페이스 소유자는 수정할 수 없습니다",
+  "apiKeyNotFound": "API 키를 찾을 수 없습니다",
+  "jobAlreadyFinished": "작업이 이미 {status} 상태입니다"
 }

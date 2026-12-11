@@ -9,7 +9,6 @@
   "analysisAlreadyRunningVulnerability": "È già in corso un'analisi per questa vulnerabilità",
   "anotherOpenIssueAlreadyTracksSame": "Un'altra issue aperta traccia già lo stesso gruppo; collega lì le sue risorse",
   "apiKeyIdNotFound": "Chiave API con ID {id} non trovata",
-  "apiKeyKeyNotFound": "Chiave API {key} non trovata",
   "apiKeyRequired": "Chiave API obbligatoria per {provider}",
   "approvalNotFound": "Approvazione non trovata",
   "assetNotFound": "Asset \"{missing}\" non trovato",
@@ -298,5 +297,7 @@
   "workspaceIdRequired": "L'ID del workspace è obbligatorio",
   "workspaceMemberNotFound": "Membro del workspace non trovato",
   "workspaceNotFound": "Workspace non trovato",
-  "workspaceOwnerCannotModified": "Il proprietario del workspace non può essere modificato"
+  "workspaceOwnerCannotModified": "Il proprietario del workspace non può essere modificato",
+  "apiKeyNotFound": "Chiave API non trovata",
+  "jobAlreadyFinished": "Il job è già {status}"
 }

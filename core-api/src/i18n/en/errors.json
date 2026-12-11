@@ -9,7 +9,6 @@
   "analysisAlreadyRunningVulnerability": "Analysis is already running for this vulnerability",
   "anotherOpenIssueAlreadyTracksSame": "Another open issue already tracks the same group; link its resources there instead",
   "apiKeyIdNotFound": "API key with ID {id} not found",
-  "apiKeyKeyNotFound": "API key with key {key} not found",
   "apiKeyRequired": "API key required for {provider}",
   "approvalNotFound": "Approval not found",
   "assetNotFound": "Asset \"{missing}\" not found",
@@ -298,5 +297,7 @@
   "workspaceIdRequired": "Workspace ID is required",
   "workspaceMemberNotFound": "Workspace member not found",
   "workspaceNotFound": "Workspace not found",
-  "workspaceOwnerCannotModified": "The workspace owner cannot be modified"
+  "workspaceOwnerCannotModified": "The workspace owner cannot be modified",
+  "apiKeyNotFound": "API key not found",
+  "jobAlreadyFinished": "Job is already {status}"
 }
