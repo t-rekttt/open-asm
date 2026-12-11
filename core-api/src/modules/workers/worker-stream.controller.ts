@@ -5,6 +5,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Observable, ReplaySubject } from 'rxjs';
 import { Repository } from 'typeorm';
 import { WORKER_TOKEN_HEADER } from '@/common/constants/app.constants';
+import { hashSecretToken } from '@/common/utils/secret-token.util';
 import { WorkerInstance } from './entities/worker.entity';
 import { WorkerStreamRegistry } from './worker-stream-registry.service';
 
@@ -111,7 +112,9 @@ export class WorkerStreamController {
         // stream opens it already holds a persisted token. Re-validating it here
         // is what makes an unauthenticated peer unable to subscribe at all.
         const worker = token
-          ? await this.workers.findOne({ where: { token } })
+          ? await this.workers.findOne({
+              where: { token: hashSecretToken(token) },
+            })
           : null;
         if (!worker) {
           closed = true;

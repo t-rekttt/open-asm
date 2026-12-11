@@ -1,6 +1,7 @@
 import { AuditActorType, AuditOutcome } from '@/common/enums/enum';
 import { requestClientIp } from '@/common/config/trusted-proxies';
 import { MCP_API_KEY_HEADER } from '@/common/constants/app.constants';
+import { apiKeyLabel } from '@/common/utils/secret-token.util';
 import type { RequestWithMetadata } from '@/common/interfaces/app.interface';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -216,10 +217,8 @@ export class AuditService {
     const hasUserIdentity = Boolean(
       req.user?.id ?? req.session?.userId,
     );
-    const apiKeyActorName =
-      typeof apiKeyHeader === 'string' && apiKeyHeader.length > 0
-        ? apiKeyHeader.slice(0, 64)
-        : 'API key';
+    // Never the key itself: a 36-character key fit whole in the old 64-char cut.
+    const apiKeyActorName = apiKeyLabel(apiKeyHeader);
     return {
       actorId: req.user?.id ?? req.session?.userId,
       actorType: hasUserIdentity

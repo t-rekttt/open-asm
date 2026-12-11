@@ -8,6 +8,12 @@ import { CreateApiKeyDto } from './dto/create-apikey.dto';
 import { UpdateApiKeyDto } from './dto/update-apikey.dto';
 import { ApiKey } from './entities/apikey.entity';
 import { NotFoundError } from '@/common/errors/domain.errors';
+import {
+  decrypt,
+  encrypt,
+  parseCiphertext,
+} from '@/common/utils/encryption.util';
+import { hashSecretToken } from '@/common/utils/secret-token.util';
 
 /**
  * Service for managing API keys
@@ -28,10 +34,10 @@ export class ApiKeysService {
    */
   async findByKey(key: string): Promise<ApiKey> {
     const apiKey = await this.apiKeysRepository.findOne({
-      where: { key, isRevoked: false },
+      where: { keyHash: hashSecretToken(key), isRevoked: false },
     });
     if (!apiKey) {
-      throw new NotFoundError(`API key with key ${key} not found`);
+      throw new NotFoundError('API key not found');
     }
     return apiKey;
   }
@@ -55,6 +61,15 @@ export class ApiKeysService {
       throw new Error('API key not found');
     }
 
+    if (parseCiphertext(apiKey.key)) {
+      apiKey.key = decrypt(apiKey.key);
+    } else {
+      // Stored before keys were encrypted: encrypt it now.
+      await this.apiKeysRepository.update(
+        { id: apiKey.id, key: apiKey.key },
+        { key: encrypt(apiKey.key) },
+      );
+    }
     return apiKey;
   }
 
@@ -70,7 +85,9 @@ export class ApiKeysService {
     const apiKey = new ApiKey();
     apiKey.name = createApiKeyDto.name;
     apiKey.type = createApiKeyDto.type;
-    apiKey.key = generateToken(length);
+    const key = generateToken(length);
+    apiKey.key = encrypt(key);
+    apiKey.keyHash = hashSecretToken(key);
     apiKey.isRevoked = false;
     apiKey.ref = createApiKeyDto.ref;
     await this.apiKeysRepository
@@ -84,7 +101,10 @@ export class ApiKeysService {
       })
       .updateEntity(false)
       .execute();
-    return this.apiKeysRepository.save(apiKey);
+    const saved = await this.apiKeysRepository.save(apiKey);
+    // The caller shows the new key once; the row keeps it encrypted.
+    saved.key = key;
+    return saved;
   }
   /**
    * Retrieves a single API key by its ID

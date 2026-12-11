@@ -1,3 +1,4 @@
+import { hashSecretToken } from '@/common/utils/secret-token.util';
 import {
   LAST_SEEN_WRITE_INTERVAL_MS,
   USER_EVENT_CHANNEL_PREFIX,
@@ -367,7 +368,9 @@ describe('WorkersService', () => {
       (mockWorkerInstanceRepository.findOne as jest.Mock).mockImplementation(
         ({ where }: { where: { token?: string; id?: string } }) =>
           Promise.resolve([...registrations.values()].find((entry) =>
-            where.token ? entry.token === where.token : entry.id === where.id,
+            where.token
+              ? hashSecretToken(entry.token) === where.token
+              : entry.id === where.id,
           ) ?? null),
       );
       (mockWorkerInstanceRepository.manager as any) = {
@@ -737,7 +740,7 @@ describe('WorkersService', () => {
       (mockWorkerInstanceRepository.findOne as jest.Mock).mockImplementation(
         (opts: Record<string, unknown>) => {
           const where = opts.where as Record<string, unknown> | undefined;
-          if (where?.token === 'tok-existing') return existingWorker;
+          if (where?.token === hashSecretToken('tok-existing')) return existingWorker;
           if (where?.id === 'w-existing') return updatedWorker;
           return null;
         },
@@ -766,7 +769,7 @@ describe('WorkersService', () => {
       (mockWorkerInstanceRepository.findOne as jest.Mock).mockImplementation(
         (opts: Record<string, unknown>) => {
           const where = opts.where as Record<string, unknown> | undefined;
-          if (where?.token === existingWorker.token) return existingWorker;
+          if (where?.token === hashSecretToken(existingWorker.token)) return existingWorker;
           if (where?.id === existingWorker.id) return existingWorker;
           return null;
         },
@@ -847,7 +850,7 @@ describe('WorkersService', () => {
       (mockWorkerInstanceRepository.findOne as jest.Mock).mockImplementation(
         (opts: Record<string, unknown>) => {
           const where = opts.where as Record<string, unknown> | undefined;
-          if (where?.token === 'tok-existing') return existingWorker;
+          if (where?.token === hashSecretToken('tok-existing')) return existingWorker;
           return null;
         },
       );

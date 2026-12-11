@@ -160,11 +160,11 @@ describe('EventPublishInterceptor', () => {
         makeRequest({
           session: undefined,
           user: undefined,
-          headers: { 'x-oasm-api-key': 'key-123' },
+          headers: { 'x-oasm-api-key': 'oasm_live_key-123' },
         }),
       );
       expect(published()).toMatchObject({
-        actor: { type: 'api_key', name: 'key-123' },
+        actor: { type: 'api_key', name: 'API key …-123' },
       });
     });
   });

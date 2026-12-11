@@ -119,6 +119,15 @@ export const SECRET_COLUMNS: SecretColumn[] = [
     map: mapConfigStrings,
   },
   {
+    // Workspace API keys (ApiKeysService), encrypted with the KEK
+    table: 'api_keys',
+    column: 'key',
+    jsonb: false,
+    systemWide: true,
+    map: (value, reencrypt) =>
+      typeof value === 'string' ? reencrypt(value) : value,
+  },
+  {
     // The SMTP password or API key (system-configs.service.ts)
     table: 'system_configs',
     column: 'settings',

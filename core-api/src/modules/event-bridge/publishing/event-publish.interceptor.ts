@@ -1,5 +1,6 @@
 import { requestClientIp } from '@/common/config/trusted-proxies';
 import { MCP_API_KEY_HEADER } from '@/common/constants/app.constants';
+import { apiKeyLabel } from '@/common/utils/secret-token.util';
 import { AuditActorType, AuditOutcome } from '@/common/enums/enum';
 import type { RequestWithMetadata } from '@/common/interfaces/app.interface';
 import type {
@@ -257,10 +258,7 @@ export class EventPublishInterceptor implements NestInterceptor {
       ...(hasUserIdentity
         ? { name: req.user?.name }
         : {
-            name:
-              typeof apiKeyHeader === 'string' && apiKeyHeader.length > 0
-                ? apiKeyHeader.slice(0, 64)
-                : 'API key',
+            name: apiKeyLabel(apiKeyHeader),
           }),
       ...(req.user?.email ? { email: req.user.email } : {}),
     };

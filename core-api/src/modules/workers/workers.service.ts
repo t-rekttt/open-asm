@@ -16,6 +16,7 @@ import { GrpcWorkerContext } from '@/common/guards/grpc-worker-context.service';
 import { GeoIpService } from '@/services/geo-ip/geo-ip.service';
 import { RedisService } from '@/services/redis/redis.service';
 import { generateToken } from '@/common/utils/gen-token.util';
+import { hashSecretToken } from '@/common/utils/secret-token.util';
 import { getManyResponse } from '@/common/utils/get-many-response.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -154,7 +155,7 @@ export class WorkersService {
    */
   public async alive(dto: WorkerAliveDto) {
     const worker = await this.repo.findOne({
-      where: { token: dto.token },
+      where: { token: hashSecretToken(dto.token) },
     });
 
     if (!worker) {
@@ -940,9 +941,13 @@ export class WorkersService {
         : undefined;
     const upstreamProxyCapable = dto.upstreamProxy === true;
 
+    // The table holds only token hashes; the worker keeps the token itself.
     const existingWorker = token
-      ? await this.repo.findOne({ where: { token } })
+      ? await this.repo.findOne({ where: { token: hashSecretToken(token) } })
       : null;
+    if (existingWorker) {
+      existingWorker.token = token!;
+    }
     const cloudApiKey = this.configService.get<string>('OASM_CLOUD_APIKEY');
     const isCloudKey = !!cloudApiKey && cloudApiKey === apiKey;
 
@@ -1102,9 +1107,12 @@ export class WorkersService {
       existingWorker,
       extra?.joinKeyId ? { joinKeyId: extra.joinKeyId } : undefined,
     );
-    return this.repo.findOne({
+    const worker = (await this.repo.findOne({
       where: { id: existingWorker.id },
-    }) as Promise<WorkerInstance>;
+    })) as WorkerInstance;
+    // Hand the caller back the token it rejoined with, not the stored hash.
+    if (worker) worker.token = existingWorker.token;
+    return worker;
   }
 
   /**
@@ -1123,9 +1131,10 @@ export class WorkersService {
     const workerId = randomUUID();
     const TOKEN_LENGTH = 48;
 
+    const token = generateToken(TOKEN_LENGTH);
     const data: Partial<WorkerInstance> = {
       id: workerId,
-      token: generateToken(TOKEN_LENGTH),
+      token: hashSecretToken(token),
       type: WorkerType.BUILT_IN,
       scope: WorkerScope.CLOUD,
       name: metadata?.name,
@@ -1146,6 +1155,8 @@ export class WorkersService {
       throw new Error('Failed to create cloud worker');
     }
 
+    // Returned once, on this join; only its hash is stored.
+    worker.token = token;
     return worker;
   }
 
@@ -1168,9 +1179,10 @@ export class WorkersService {
     const workerId = randomUUID();
     const TOKEN_LENGTH = 48;
 
+    const token = generateToken(TOKEN_LENGTH);
     const data: Partial<WorkerInstance> = {
       id: workerId,
-      token: generateToken(TOKEN_LENGTH),
+      token: hashSecretToken(token),
       type: WorkerType.BUILT_IN,
       scope: WorkerScope.WORKSPACE,
       workspace: { id: workspaceId } as Workspace,
@@ -1192,6 +1204,8 @@ export class WorkersService {
       throw new Error('Failed to create workspace worker');
     }
 
+    // Returned once, on this join; only its hash is stored.
+    worker.token = token;
     return worker;
   }
 
@@ -1210,7 +1224,7 @@ export class WorkersService {
     try {
       const worker = await this.repo.findOne({
         where: {
-          token: token,
+          token: hashSecretToken(token),
         },
       });
 

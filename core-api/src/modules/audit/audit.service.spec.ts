@@ -451,7 +451,7 @@ describe('AuditService', () => {
       expect(service.buildActorContext(req)).toEqual({
         actorId: undefined,
         actorType: AuditActorType.ApiKey,
-        actorName: 'oasm_live_1234',
+        actorName: 'API key …1234',
         actorEmail: undefined,
         sourceIp: undefined,
         userAgent: undefined,
@@ -459,7 +459,7 @@ describe('AuditService', () => {
       });
     });
 
-    it('truncates the API-key-derived actorName to 64 chars and caps userAgent at 512 chars', () => {
+    it('names the API key by its last four characters only and caps userAgent at 512 chars', () => {
       const longKey = 'k'.repeat(100);
       const longAgent = 'a'.repeat(600);
       const req = {
@@ -470,7 +470,7 @@ describe('AuditService', () => {
       const ctx = service.buildActorContext(req);
 
       expect(ctx.actorType).toBe(AuditActorType.ApiKey);
-      expect(ctx.actorName).toBe('k'.repeat(64));
+      expect(ctx.actorName).toBe('API key …kkkk');
       expect(ctx.userAgent).toBe('a'.repeat(512));
     });
 

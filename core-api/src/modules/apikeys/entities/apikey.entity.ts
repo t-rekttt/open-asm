@@ -10,9 +10,18 @@ export class ApiKey extends BaseEntity {
   @Column()
   name: string;
 
-  @ApiProperty()
-  @Column({ unique: true })
+  /**
+   * The key, encrypted with the active KEK so the workspace page can show it
+   * again. Rows from before encryption hold the plain key until
+   * `ApiKeysService.getCurrentApiKey` next reads them. Never compared: lookups
+   * go through `keyHash`.
+   */
+  @Column()
   key: string;
+
+  /** SHA-256 of the key (hex): what `findByKey` matches. */
+  @Column({ type: 'varchar', length: 64, unique: true })
+  keyHash: string;
 
   @ApiProperty({ enum: ApiKeyType })
   @Column({ type: 'varchar' })

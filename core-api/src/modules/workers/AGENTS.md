@@ -33,7 +33,7 @@ Scan worker nodes: join/identity, liveness, listing, the gRPC channels a worker 
 
 ## Data model
 
-- `workers` (`WorkerInstance`): `token` is stored in plain text and looked up by `IDX_workers_token`. `type` is a `WorkerType`; `scope` is `workspace` or `cloud`; `runMode` is `'cli' | 'node' | null`; `enabledAgentMode`; `upstreamProxyCapable` (default `false`, overwritten on every Join: `JoinRequest.upstream_proxy === true`).
+- `workers` (`WorkerInstance`): `token` holds the SHA-256 (hex) of the worker token (`hashSecretToken`), looked up by `IDX_workers_token`: every lookup hashes the presented token first, and `join` puts the plain token back on the entity it returns so `Join` can answer with it. `type` is a `WorkerType`; `scope` is `workspace` or `cloud`; `runMode` is `'cli' | 'node' | null`; `enabledAgentMode`; `upstreamProxyCapable` (default `false`, overwritten on every Join: `JoinRequest.upstream_proxy === true`).
 - `name` is what the worker reports on join: `WORKER_NAME`, else its OS hostname. It is trimmed and capped at `WORKER_NAME_MAX_LENGTH` (128). `ipAddress` is the joining peer, resolved through `TRUSTED_PROXIES` (`resolveClientIp`); it may be IPv4-mapped (`::ffff:a.b.c.d`).
 - `workspaceId` FK `CASCADE`. `internalNetworkId` FK `CASCADE`: deleting an internal network deletes its workers. `toolId` is set for PROVIDER workers.
 - `currentJobsCount`, `toolsCount` and `isOnline` are computed, not columns. Offline registrations of every scope are retained by the sweep so their persisted tokens can resume them. Workspace workers go only through `DELETE :id` (`removeWorker`), the workspace's deletion, or their internal network's; cloud-scoped ones (global and legacy PROVIDER) only through `DELETE /admin/workers/:id` (`removeGlobalWorker`).

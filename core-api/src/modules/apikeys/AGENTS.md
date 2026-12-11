@@ -16,14 +16,14 @@ Stores API keys in the `api_keys` table. Today it is used only for workspace key
 
 ## Data model
 
-- `api_keys`: `key` is unique and stored **in plaintext** (lookup is an equality match). `type` is a varchar typed as `ApiKeyType` (`workspace`, `mcp`). `ref` is the owning id (the workspace id for `WORKSPACE`). Revocation uses `isRevoked` / `revokedAt`.
+- `api_keys`: `key` holds the key encrypted with the KEK (`encrypt`), so the workspace page can show it again; rows from before encryption are encrypted on their next `getCurrentApiKey` read. `keyHash` (SHA-256 hex, unique) is what `findByKey` matches. `create` returns the plain key once, on the returned entity only. `EncryptionUpgradeService` re-encrypts `key` on KEK rotation. `type` is a varchar typed as `ApiKeyType` (`workspace`, `mcp`). `ref` is the owning id (the workspace id for `WORKSPACE`). Revocation uses `isRevoked` / `revokedAt`.
 - `workspaces.apiKeyId` and `tools.apiKeyId` are one-to-one FKs into this table.
 
 ## Invariants
 
 - `create` revokes every active key with the same `(type, ref)` before it saves the new one. "Create" therefore means "rotate", and there is at most one active key per `(type, ref)`. The two steps are not in a transaction.
 - `getCurrentApiKey` **throws** a plain `Error` when no key exists, despite its `| null` return type. `WorkspacesService.getWorkspaceApiKey` catches that and rotates, so the first read creates a key.
-- `findByKey`'s `NotFoundException` message contains the key. Callers (`McpGuard`) replace it with a generic 401. Do the same in any new caller.
+- `findByKey` throws a generic `NotFoundError` that never contains the key. Audit and event actor names use `apiKeyLabel` (last four characters), never the key.
 
 ## Coupling
 
@@ -32,4 +32,4 @@ Stores API keys in the `api_keys` table. Today it is used only for workspace key
 
 ## Testing
 
-No specs.
+`apikeys.service.spec.ts`: encryption, hashing, legacy upgrade.
