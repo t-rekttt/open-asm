@@ -27,6 +27,7 @@ import {
   DataAdapterService,
   mergeDnsRecords,
   rescanConflictClause,
+  screenshotExtension,
   splitTechString,
   toDnsFacetRows,
   toTlsCertificateRow,
@@ -164,6 +165,55 @@ describe('DataAdapterService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('screenshot', () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const png = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0,
+    ]);
+    const run = (bytes: Buffer, assetServiceId?: string) =>
+      service.screenshot({
+        data: { screenshot: bytes.toString('base64'), url: 'https://a.test' },
+        job: {
+          id: 'job-1',
+          assetServiceId,
+          asset: { value: 'a.test' },
+        } as unknown as Job,
+      });
+    const uploadFile = () =>
+      (service['storageService'] as unknown as { uploadFile: jest.Mock })
+        .uploadFile;
+
+    it('stores one object per asset service, typed by its bytes', async () => {
+      await run(jpeg, 'svc-1');
+      await run(png, 'svc-2');
+      expect(uploadFile()).toHaveBeenNthCalledWith(
+        1,
+        'svc-1.jpg',
+        jpeg,
+        'screenshot',
+      );
+      expect(uploadFile()).toHaveBeenNthCalledWith(
+        2,
+        'svc-2.png',
+        png,
+        'screenshot',
+      );
+    });
+
+    it('drops bytes that are not an image, and jobs with no asset service', async () => {
+      await run(Buffer.from('<svg onload=alert(1)>'), 'svc-1');
+      await run(jpeg, undefined);
+      expect(uploadFile()).not.toHaveBeenCalled();
+    });
+
+    it('recognises PNG and JPEG signatures only', () => {
+      expect(screenshotExtension(png)).toBe('png');
+      expect(screenshotExtension(jpeg)).toBe('jpg');
+      expect(screenshotExtension(Buffer.from('GIF89a'))).toBeNull();
+      expect(screenshotExtension(Buffer.alloc(0))).toBeNull();
+    });
   });
 
   describe('validateData', () => {
