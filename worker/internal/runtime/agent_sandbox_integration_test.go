@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
 
 // Real-engine check of the sandbox. Opt-in (OASM_SANDBOX_IT=1) because it
@@ -22,7 +22,7 @@ func TestAgentSandboxIntegration(t *testing.T) {
 	if image == "" {
 		image = agentSandboxDefaultImage
 	}
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		t.Fatalf("docker client: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestAgentSandboxIntegration(t *testing.T) {
 	if err := sb.Close(ctx, sid); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := cli.ContainerInspect(ctx, id); err == nil {
+	if _, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{}); err == nil {
 		t.Errorf("container %s still exists after Close", shortID(id))
 	}
 }

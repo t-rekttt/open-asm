@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/mount"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 )
 
 func sandboxSpec() AgentSandboxSpec {
@@ -146,9 +146,9 @@ func TestBuildAgentSandboxConfig_OnlyReadOnlyToolsMount(t *testing.T) {
 
 func selfContainer(image string, mounts ...container.MountPoint) *container.InspectResponse {
 	return &container.InspectResponse{
-		ContainerJSONBase: &container.ContainerJSONBase{Image: image},
-		Config:            &container.Config{Image: "oasm/oasm-worker:latest"},
-		Mounts:            mounts,
+		Image:  image,
+		Config: &container.Config{Image: "oasm/oasm-worker:latest"},
+		Mounts: mounts,
 	}
 }
 

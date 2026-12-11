@@ -3,8 +3,8 @@ package runtime
 import (
 	"context"
 
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/errdefs"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/client"
 )
 
 // agentSandboxNetwork is the bridge network agent sandboxes join instead of
@@ -20,8 +20,8 @@ const (
 )
 
 type sandboxNetworkAPI interface {
-	NetworkInspect(ctx context.Context, networkID string, options network.InspectOptions) (network.Inspect, error)
-	NetworkCreate(ctx context.Context, name string, options network.CreateOptions) (network.CreateResponse, error)
+	NetworkInspect(ctx context.Context, networkID string, options client.NetworkInspectOptions) (client.NetworkInspectResult, error)
+	NetworkCreate(ctx context.Context, name string, options client.NetworkCreateOptions) (client.NetworkCreateResult, error)
 }
 
 // ensureAgentSandboxNetwork returns the network sandboxes should join, and
@@ -29,18 +29,19 @@ type sandboxNetworkAPI interface {
 // missing, or the default bridge (no interface) when it cannot be set up
 // (logged, so sandboxes keep working where no firewall is required).
 func ensureAgentSandboxNetwork(ctx context.Context, api sandboxNetworkAPI, logf func(string, ...any)) (string, string) {
-	n, err := api.NetworkInspect(ctx, agentSandboxNetwork, network.InspectOptions{})
+	res, err := api.NetworkInspect(ctx, agentSandboxNetwork, client.NetworkInspectOptions{})
 	if err == nil {
+		n := res.Network
 		if n.Options[bridgeICCOption] != "false" {
 			logf("agent sandbox: network %s lets containers reach each other (%s is not false); recreate it or remove it so the worker creates it", agentSandboxNetwork, bridgeICCOption)
 		}
 		return agentSandboxNetwork, sandboxBridgeInterface(n)
 	}
-	if !errdefs.IsNotFound(err) {
+	if !cerrdefs.IsNotFound(err) {
 		logf("agent sandbox: inspect network %s: %v; using the default bridge", agentSandboxNetwork, err)
 		return "bridge", ""
 	}
-	_, err = api.NetworkCreate(ctx, agentSandboxNetwork, network.CreateOptions{
+	_, err = api.NetworkCreate(ctx, agentSandboxNetwork, client.NetworkCreateOptions{
 		Driver: "bridge",
 		Options: map[string]string{
 			bridgeICCOption:  "false",
@@ -48,14 +49,14 @@ func ensureAgentSandboxNetwork(ctx context.Context, api sandboxNetworkAPI, logf 
 		},
 		Labels: map[string]string{AgentSandboxLabel: "true"},
 	})
-	if err != nil && !errdefs.IsConflict(err) {
+	if err != nil && !cerrdefs.IsConflict(err) {
 		logf("agent sandbox: create network %s: %v; using the default bridge", agentSandboxNetwork, err)
 		return "bridge", ""
 	}
 	// Created here or by a sibling worker: read its interface back.
-	n, err = api.NetworkInspect(ctx, agentSandboxNetwork, network.InspectOptions{})
+	res, err = api.NetworkInspect(ctx, agentSandboxNetwork, client.NetworkInspectOptions{})
 	if err != nil {
 		return agentSandboxNetwork, agentSandboxBridge
 	}
-	return agentSandboxNetwork, sandboxBridgeInterface(n)
+	return agentSandboxNetwork, sandboxBridgeInterface(res.Network)
 }

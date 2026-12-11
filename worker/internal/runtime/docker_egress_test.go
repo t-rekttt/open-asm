@@ -3,10 +3,11 @@ package runtime
 import (
 	"context"
 	"errors"
+	"github.com/moby/moby/client"
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/network"
 
 	"oasm-worker/internal/egress/upstream"
 )
@@ -197,11 +198,11 @@ func TestCanRouteUpstream(t *testing.T) {
 // an inspect error or no network is never internal.
 func TestNetworkInternal(t *testing.T) {
 	stub := func(internal bool, err error) *stubInspector {
-		return &stubInspector{networkInspect: func(_ context.Context, id string, _ network.InspectOptions) (network.Inspect, error) {
+		return &stubInspector{networkInspect: func(_ context.Context, id string, _ client.NetworkInspectOptions) (network.Network, error) {
 			if id != "oasm-connectors" {
 				t.Fatalf("NetworkInspect(%q)", id)
 			}
-			return network.Inspect{Internal: internal}, err
+			return network.Network{Internal: internal}, err
 		}}
 	}
 	if got, err := networkInternal(context.Background(), stub(true, nil), "oasm-connectors"); !got || err != nil {

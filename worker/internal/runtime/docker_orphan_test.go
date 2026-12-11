@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 )
 
 // managed builds a seeded engine-list entry the way DockerRuntime.Create
@@ -18,7 +18,7 @@ func managed(id, state, owner string) container.Summary {
 	if owner != "" {
 		labels["oasm.worker_id"] = owner
 	}
-	return container.Summary{ID: id, State: state, Labels: labels}
+	return container.Summary{ID: id, State: container.ContainerState(state), Labels: labels}
 }
 
 // applyLabelFilter mimics the daemon's `label` filter over the seeded list,

@@ -10,9 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 type fakeHelperAPI struct {
@@ -22,28 +21,28 @@ type fakeHelperAPI struct {
 	removed bool
 }
 
-func (f *fakeHelperAPI) ContainerCreate(_ context.Context, cfg *container.Config, hc *container.HostConfig, _ *network.NetworkingConfig, _ *ocispec.Platform, _ string) (container.CreateResponse, error) {
-	f.cfg, f.hc = cfg, hc
-	return container.CreateResponse{ID: "helper"}, nil
+func (f *fakeHelperAPI) ContainerCreate(_ context.Context, o client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	f.cfg, f.hc = o.Config, o.HostConfig
+	return client.ContainerCreateResult{ID: "helper"}, nil
 }
 
-func (f *fakeHelperAPI) ContainerStart(context.Context, string, container.StartOptions) error {
-	return nil
+func (f *fakeHelperAPI) ContainerStart(context.Context, string, client.ContainerStartOptions) (client.ContainerStartResult, error) {
+	return client.ContainerStartResult{}, nil
 }
 
-func (f *fakeHelperAPI) ContainerWait(context.Context, string, container.WaitCondition) (<-chan container.WaitResponse, <-chan error) {
+func (f *fakeHelperAPI) ContainerWait(context.Context, string, client.ContainerWaitOptions) client.ContainerWaitResult {
 	st := make(chan container.WaitResponse, 1)
 	st <- container.WaitResponse{StatusCode: f.exit}
-	return st, make(chan error)
+	return client.ContainerWaitResult{Result: st, Error: make(chan error)}
 }
 
-func (f *fakeHelperAPI) ContainerLogs(context.Context, string, container.LogsOptions) (io.ReadCloser, error) {
+func (f *fakeHelperAPI) ContainerLogs(context.Context, string, client.ContainerLogsOptions) (client.ContainerLogsResult, error) {
 	return io.NopCloser(strings.NewReader("\x01\x00\x00\x00\x00\x00\x00\x1cno iptables with a DOCKER-USER chain\n")), nil
 }
 
-func (f *fakeHelperAPI) ContainerRemove(context.Context, string, container.RemoveOptions) error {
+func (f *fakeHelperAPI) ContainerRemove(context.Context, string, client.ContainerRemoveOptions) (client.ContainerRemoveResult, error) {
 	f.removed = true
-	return nil
+	return client.ContainerRemoveResult{}, nil
 }
 
 func TestApplySandboxFirewallRunsPrivilegedHostHelper(t *testing.T) {

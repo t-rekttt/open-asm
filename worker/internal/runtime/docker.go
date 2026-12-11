@@ -12,6 +12,7 @@ import (
 	"hash/fnv"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"runtime"
@@ -19,14 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/api/types/system"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/errdefs"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 
 	"oasm-worker/internal/security"
 )
@@ -285,7 +281,7 @@ func envTruthy(key string) bool {
 // worker never collide.
 func NewDockerRuntime(host string, connectorAddr string, connectorPort int, connectorToken string, connectorNetwork string) (*DockerRuntime, error) {
 	host = resolveHost(host, os.Getenv("DOCKER_HOST"), os.Getenv("WORKER_DOCKER_HOST"), runtime.GOOS)
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithHost(host), client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv, client.WithHost(host))
 	if err != nil {
 		return nil, err
 	}
@@ -338,15 +334,13 @@ func NewDockerRuntime(host string, connectorAddr string, connectorPort int, conn
 // listen port without publishing it. Fails when the worker is not a container
 // on that network (a host process, or a compose service missing the network).
 func resolveSelfNetworkAddr(ctx context.Context, di dockerInspector, hostname, network string, port int) (string, error) {
-	j, err := di.ContainerInspect(ctx, hostname)
+	res, err := di.ContainerInspect(ctx, hostname, client.ContainerInspectOptions{})
 	if err != nil {
 		return "", fmt.Errorf("WORKER_CONNECTOR_NETWORK=%s: inspect own container %q: %w (the worker must run as a container attached to that network)", network, hostname, err)
 	}
-	if j.NetworkSettings != nil {
-		if ep, ok := j.NetworkSettings.Networks[network]; ok && ep != nil {
-			if ip := net.ParseIP(ep.IPAddress); ip != nil && ip.To4() != nil {
-				return net.JoinHostPort(ep.IPAddress, strconv.Itoa(port)), nil
-			}
+	if j := res.Container; j.NetworkSettings != nil {
+		if ep, ok := j.NetworkSettings.Networks[network]; ok && ep != nil && ep.IPAddress.Is4() {
+			return net.JoinHostPort(ep.IPAddress.String(), strconv.Itoa(port)), nil
 		}
 	}
 	return "", fmt.Errorf("WORKER_CONNECTOR_NETWORK=%s: worker container %q has no IPv4 address on that network — attach the worker to it", network, hostname)
@@ -355,7 +349,7 @@ func resolveSelfNetworkAddr(ctx context.Context, di dockerInspector, hostname, n
 // systemInfoer is the Docker Engine API subset needed to probe host
 // capabilities. Satisfied by *client.Client.
 type systemInfoer interface {
-	Info(ctx context.Context) (system.Info, error)
+	Info(ctx context.Context, options client.InfoOptions) (client.SystemInfoResult, error)
 }
 
 // detectCPUQuotaUnsupported reports whether the daemon cannot enforce CPU CFS
@@ -363,19 +357,19 @@ type systemInfoer interface {
 func detectCPUQuotaUnsupported(ctx context.Context, c systemInfoer) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	info, err := c.Info(ctx)
+	res, err := c.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return false
 	}
-	return !info.CPUCfsQuota
+	return !res.Info.CPUCfsQuota
 }
 
 // dockerInspector is the Docker Engine API subset needed to auto-derive the
 // connector address. Satisfied by *client.Client.
 type dockerInspector interface {
-	ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error)
-	NetworkInspect(ctx context.Context, networkID string, options network.InspectOptions) (network.Inspect, error)
-	ServerVersion(ctx context.Context) (types.Version, error)
+	ContainerInspect(ctx context.Context, containerID string, options client.ContainerInspectOptions) (client.ContainerInspectResult, error)
+	NetworkInspect(ctx context.Context, networkID string, options client.NetworkInspectOptions) (client.NetworkInspectResult, error)
+	ServerVersion(ctx context.Context, options client.ServerVersionOptions) (client.ServerVersionResult, error)
 }
 
 // resolveConnectorAddr derives the address connector containers use to dial the
@@ -406,11 +400,9 @@ func resolveConnectorAddr(ctx context.Context, di dockerInspector, hostname, ove
 	portStr := strconv.Itoa(port)
 
 	if hostname != "" && di != nil {
-		if j, err := di.ContainerInspect(ctx, hostname); err == nil && j.NetworkSettings != nil {
-			if ep, ok := j.NetworkSettings.Networks["bridge"]; ok && ep != nil && ep.IPAddress != "" {
-				if ip := net.ParseIP(ep.IPAddress); ip != nil && ip.To4() != nil {
-					return net.JoinHostPort(ep.IPAddress, portStr), nil
-				}
+		if res, err := di.ContainerInspect(ctx, hostname, client.ContainerInspectOptions{}); err == nil && res.Container.NetworkSettings != nil {
+			if ep, ok := res.Container.NetworkSettings.Networks["bridge"]; ok && ep != nil && ep.IPAddress.Is4() {
+				return net.JoinHostPort(ep.IPAddress.String(), portStr), nil
 			}
 		}
 	}
@@ -423,20 +415,17 @@ func resolveConnectorAddr(ctx context.Context, di dockerInspector, hostname, ove
 		return net.JoinHostPort("host.docker.internal", portStr), nil
 	}
 	if di != nil {
-		if v, err := di.ServerVersion(ctx); err == nil && supportsHostGateway(v.APIVersion) {
+		if v, err := di.ServerVersion(ctx, client.ServerVersionOptions{}); err == nil && supportsHostGateway(v.APIVersion) {
 			return net.JoinHostPort("host.docker.internal", portStr), nil
 		}
 	}
 
 	if di != nil {
-		if nr, err := di.NetworkInspect(ctx, "bridge", network.InspectOptions{}); err == nil {
-			for _, cfg := range nr.IPAM.Config {
-				if cfg.Gateway == "" {
-					continue
-				}
+		if nr, err := di.NetworkInspect(ctx, "bridge", client.NetworkInspectOptions{}); err == nil {
+			for _, cfg := range nr.Network.IPAM.Config {
 				// Prefer an IPv4 gateway; skip IPv6-only entries (ULA or not).
-				if ip := net.ParseIP(cfg.Gateway); ip != nil && ip.To4() != nil {
-					return net.JoinHostPort(cfg.Gateway, portStr), nil
+				if cfg.Gateway.Is4() {
+					return net.JoinHostPort(cfg.Gateway.String(), portStr), nil
 				}
 			}
 		}
@@ -775,7 +764,7 @@ func (d *DockerRuntime) Create(ctx context.Context, spec JobSpec, opts RuntimeOp
 
 	inspect, inspectErr := d.cli.ImageInspect(ctx, spec.Image)
 	if !imageIsCached(inspectErr) {
-		pullReader, err := d.cli.ImagePull(ctx, spec.Image, image.PullOptions{})
+		pullReader, err := d.cli.ImagePull(ctx, spec.Image, client.ImagePullOptions{})
 		if err != nil {
 			return Handle{}, fmt.Errorf("image pull %s: %w", spec.Image, err)
 		}
@@ -827,7 +816,7 @@ func (d *DockerRuntime) Create(ctx context.Context, spec JobSpec, opts RuntimeOp
 	}
 	applyDefaultIsolation(hostConfig)
 	if spec.NoExternalDNS {
-		hostConfig.DNS = []string{unansweredDNSServer}
+		hostConfig.DNS = []netip.Addr{netip.MustParseAddr(unansweredDNSServer)}
 		hostConfig.DNSOptions = []string{"timeout:1", "attempts:1"}
 	}
 	if d.connectorNetwork != "" {
@@ -839,14 +828,14 @@ func (d *DockerRuntime) Create(ctx context.Context, spec JobSpec, opts RuntimeOp
 	// the name only has to be unique and readable, not the pool key itself.
 	name := buildContainerName(spec.Tool, poolRef)
 
-	resp, err := d.cli.ContainerCreate(ctx, config, hostConfig, nil, nil, name)
+	resp, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: config, HostConfig: hostConfig, Name: name})
 	if err != nil {
-		if errdefs.IsConflict(err) {
+		if cerrdefs.IsConflict(err) {
 			// Name held by a stale/foreign container: retry once with a fresh
 			// random suffix.
 			d.logInfo("docker: container name conflict, retrying with fresh suffix: %v", err)
 			name = buildContainerName(spec.Tool, poolRef)
-			resp, err = d.cli.ContainerCreate(ctx, config, hostConfig, nil, nil, name)
+			resp, err = d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: config, HostConfig: hostConfig, Name: name})
 		}
 		if err != nil {
 			return Handle{}, fmt.Errorf("container create: %w", err)
@@ -860,15 +849,15 @@ func (d *DockerRuntime) Create(ctx context.Context, spec JobSpec, opts RuntimeOp
 	// image also joins the default bridge for its outbound traffic; the
 	// callback to the worker stays on the connector network.
 	if direct && d.connectorNetwork != "" {
-		if err := d.cli.NetworkConnect(ctx, directEgressNetwork, containerID, nil); err != nil {
-			_ = d.cli.ContainerRemove(context.Background(), containerID, container.RemoveOptions{Force: true})
+		if _, err := d.cli.NetworkConnect(ctx, directEgressNetwork, client.NetworkConnectOptions{Container: containerID}); err != nil {
+			_, _ = d.cli.ContainerRemove(context.Background(), containerID, client.ContainerRemoveOptions{Force: true})
 			return Handle{}, fmt.Errorf("connect %s to %s: %w", containerID, directEgressNetwork, err)
 		}
 	}
 
 	// Start the container. Clean up on failure so we don't leak containers.
-	if err := d.cli.ContainerStart(ctx, containerID, container.StartOptions{}); err != nil {
-		_ = d.cli.ContainerRemove(context.Background(), containerID, container.RemoveOptions{Force: true})
+	if _, err := d.cli.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); err != nil {
+		_, _ = d.cli.ContainerRemove(context.Background(), containerID, client.ContainerRemoveOptions{Force: true})
 		return Handle{}, fmt.Errorf("container start: %w", err)
 	}
 	d.logInfo("docker: container started: %s exec=%s job=%s", containerID, execID, spec.JobID)
@@ -903,7 +892,8 @@ func (d *DockerRuntime) Start(ctx context.Context, h Handle) error {
 	if res, err := d.Inspect(ctx, h); err == nil && res.Running {
 		return nil
 	}
-	return d.cli.ContainerStart(ctx, h.ID, container.StartOptions{})
+	_, err := d.cli.ContainerStart(ctx, h.ID, client.ContainerStartOptions{})
+	return err
 }
 
 func (d *DockerRuntime) Stop(ctx context.Context, h Handle) error {
@@ -912,7 +902,8 @@ func (d *DockerRuntime) Stop(ctx context.Context, h Handle) error {
 	}
 	d.logInfo("docker: stopping container %s", h.ID)
 	timeout := 10
-	return d.cli.ContainerStop(ctx, h.ID, container.StopOptions{Timeout: &timeout})
+	_, err := d.cli.ContainerStop(ctx, h.ID, client.ContainerStopOptions{Timeout: &timeout})
+	return err
 }
 
 func (d *DockerRuntime) Cancel(ctx context.Context, h Handle) error {
@@ -923,13 +914,14 @@ func (d *DockerRuntime) Inspect(ctx context.Context, h Handle) (InspectResult, e
 	if d.cli == nil {
 		return InspectResult{}, fmt.Errorf("docker client not initialized")
 	}
-	j, err := d.cli.ContainerInspect(ctx, h.ID)
+	ir, err := d.cli.ContainerInspect(ctx, h.ID, client.ContainerInspectOptions{})
 	if err != nil {
 		return InspectResult{}, err
 	}
+	j := ir.Container
 	res := InspectResult{
 		Running:   j.State.Running,
-		Status:    j.State.Status,
+		Status:    string(j.State.Status),
 		ExitCode:  j.State.ExitCode,
 		OOMKilled: j.State.OOMKilled,
 	}
@@ -940,7 +932,7 @@ func (d *DockerRuntime) Inspect(ctx context.Context, h Handle) (InspectResult, e
 		res.FinishedAt = finishedAt
 	}
 	if j.State.Health != nil {
-		res.Health = j.State.Health.Status
+		res.Health = string(j.State.Health.Status)
 	}
 	return res, nil
 }
@@ -971,7 +963,7 @@ func (d *DockerRuntime) Logs(ctx context.Context, h Handle) (<-chan []byte, erro
 	if d.cli == nil {
 		return nil, fmt.Errorf("docker client not initialized")
 	}
-	rc, err := d.cli.ContainerLogs(ctx, h.ID, container.LogsOptions{
+	rc, err := d.cli.ContainerLogs(ctx, h.ID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Follow:     true,
@@ -1154,7 +1146,7 @@ func (d *DockerRuntime) Cleanup(ctx context.Context, h Handle) error {
 	if d.cli == nil {
 		return nil
 	}
-	if err := d.cli.ContainerRemove(ctx, h.ID, container.RemoveOptions{Force: true}); err != nil {
+	if _, err := d.cli.ContainerRemove(ctx, h.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 		// Remove failure used to be swallowed silently; surface it as a warning
 		// while keeping the nil-error contract (caller treats cleanup as best-effort).
 		d.logWarning("docker: removed container %s: %v", h.ID, err)
@@ -1195,19 +1187,18 @@ func (d *DockerRuntime) ReconcileOrphans(ctx context.Context, ownerID string) Re
 	if d.cli == nil {
 		return rep
 	}
-	f := filters.NewArgs()
-	f.Add("label", "oasm-managed=true")
-	list, err := d.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: f})
+	f := client.Filters{}.Add("label", "oasm-managed=true")
+	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
 	if err != nil {
 		d.logWarning("docker: orphan reconcile list failed: %v", err)
 		return rep
 	}
-	for _, c := range list {
-		terminal := isTerminalState(c.State)
+	for _, c := range list.Items {
+		terminal := isTerminalState(string(c.State))
 		ours := ownerID != "" && c.Labels["oasm.worker_id"] == ownerID
 		switch {
 		case terminal, ours:
-			if err := d.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil {
+			if _, err := d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 				rep.Failed++
 				d.logWarning("docker: orphan reconcile: remove %s failed: %v", shortID(c.ID), err)
 				continue
@@ -1313,11 +1304,11 @@ func networkInternal(ctx context.Context, di dockerInspector, name string) (bool
 	if name == "" {
 		return false, nil
 	}
-	n, err := di.NetworkInspect(ctx, name, network.InspectOptions{})
+	n, err := di.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 	if err != nil {
 		return false, fmt.Errorf("inspect connector network %q: %w", name, err)
 	}
-	return n.Internal, nil
+	return n.Network.Internal, nil
 }
 
 // ConfigureEgress wires the resolved egress dial address and enable flag

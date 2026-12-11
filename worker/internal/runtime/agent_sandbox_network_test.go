@@ -5,30 +5,31 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/errdefs"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 type fakeNetworkAPI struct {
 	existing  *network.Inspect
 	inspectEr error
 	createEr  error
-	created   *network.CreateOptions
+	created   *client.NetworkCreateOptions
 }
 
-func (f *fakeNetworkAPI) NetworkInspect(context.Context, string, network.InspectOptions) (network.Inspect, error) {
+func (f *fakeNetworkAPI) NetworkInspect(context.Context, string, client.NetworkInspectOptions) (client.NetworkInspectResult, error) {
 	if f.existing != nil {
-		return *f.existing, nil
+		return client.NetworkInspectResult{Network: *f.existing}, nil
 	}
 	if f.inspectEr != nil {
-		return network.Inspect{}, f.inspectEr
+		return client.NetworkInspectResult{}, f.inspectEr
 	}
-	return network.Inspect{}, errdefs.NotFound(errors.New("no such network"))
+	return client.NetworkInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such network")
 }
 
-func (f *fakeNetworkAPI) NetworkCreate(_ context.Context, _ string, o network.CreateOptions) (network.CreateResponse, error) {
+func (f *fakeNetworkAPI) NetworkCreate(_ context.Context, _ string, o client.NetworkCreateOptions) (client.NetworkCreateResult, error) {
 	f.created = &o
-	return network.CreateResponse{}, f.createEr
+	return client.NetworkCreateResult{}, f.createEr
 }
 
 func nopLog(string, ...any) {}
@@ -48,7 +49,7 @@ func TestEnsureAgentSandboxNetworkCreatesIsolatedBridge(t *testing.T) {
 }
 
 func TestEnsureAgentSandboxNetworkReusesExisting(t *testing.T) {
-	api := &fakeNetworkAPI{existing: &network.Inspect{ID: "0123456789abcdef", Options: map[string]string{bridgeICCOption: "false"}}}
+	api := &fakeNetworkAPI{existing: &network.Inspect{Network: network.Network{ID: "0123456789abcdef", Options: map[string]string{bridgeICCOption: "false"}}}}
 	got, iface := ensureAgentSandboxNetwork(context.Background(), api, nopLog)
 	if got != agentSandboxNetwork || iface != "br-0123456789ab" {
 		t.Fatalf("network = %q, interface = %q", got, iface)

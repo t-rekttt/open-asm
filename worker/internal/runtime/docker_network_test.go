@@ -3,11 +3,12 @@ package runtime
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 func selfInspector(t *testing.T, networks map[string]*network.EndpointSettings) *stubInspector {
@@ -27,8 +28,8 @@ func selfInspector(t *testing.T, networks map[string]*network.EndpointSettings) 
 // them keep the default port without a published host port.
 func TestResolveSelfNetworkAddrUsesOwnIPOnNetwork(t *testing.T) {
 	di := selfInspector(t, map[string]*network.EndpointSettings{
-		"oasm":            {IPAddress: "172.20.0.5"},
-		"oasm-connectors": {IPAddress: "172.21.0.7"},
+		"oasm":            {IPAddress: netip.MustParseAddr("172.20.0.5")},
+		"oasm-connectors": {IPAddress: netip.MustParseAddr("172.21.0.7")},
 	})
 	got, err := resolveSelfNetworkAddr(context.Background(), di, "worker-1", "oasm-connectors", 26276)
 	if err != nil {
@@ -41,7 +42,7 @@ func TestResolveSelfNetworkAddrUsesOwnIPOnNetwork(t *testing.T) {
 
 func TestResolveSelfNetworkAddrFailsWhenNotAttached(t *testing.T) {
 	di := selfInspector(t, map[string]*network.EndpointSettings{
-		"oasm": {IPAddress: "172.20.0.5"},
+		"oasm": {IPAddress: netip.MustParseAddr("172.20.0.5")},
 	})
 	_, err := resolveSelfNetworkAddr(context.Background(), di, "worker-1", "oasm-connectors", 26276)
 	if err == nil || !strings.Contains(err.Error(), "oasm-connectors") {

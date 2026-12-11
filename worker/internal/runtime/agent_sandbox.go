@@ -10,13 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/errdefs"
-	"github.com/docker/docker/pkg/stdcopy"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
 )
 
 // Agent shell commands (remote execute COMMAND) run in one container per
@@ -111,7 +109,7 @@ func NewAgentSandbox(ctx context.Context, rt *DockerRuntime, opts AgentSandboxOp
 	if rt == nil || rt.cli == nil {
 		return nil, fmt.Errorf("docker runtime unavailable")
 	}
-	if _, err := rt.cli.Ping(ctx); err != nil {
+	if _, err := rt.cli.Ping(ctx, client.PingOptions{}); err != nil {
 		return nil, fmt.Errorf("docker engine unreachable: %w", err)
 	}
 	self := inspectSelfContainer(ctx, rt.cli)
@@ -162,10 +160,11 @@ func inspectSelfContainer(ctx context.Context, cli *client.Client) *container.In
 	if err != nil || hostname == "" {
 		return nil
 	}
-	j, err := cli.ContainerInspect(ctx, hostname)
-	if err != nil || j.ContainerJSONBase == nil || j.Config == nil {
+	res, err := cli.ContainerInspect(ctx, hostname, client.ContainerInspectOptions{})
+	if err != nil || res.Container.Config == nil {
 		return nil
 	}
+	j := res.Container
 	if !strings.HasPrefix(j.ID, hostname) && j.Config.Hostname != hostname {
 		return nil
 	}
@@ -178,7 +177,7 @@ func resolveSandboxImage(override string, self *container.InspectResponse) strin
 	if override != "" {
 		return override
 	}
-	if self != nil && self.ContainerJSONBase != nil {
+	if self != nil {
 		if self.Image != "" {
 			return self.Image
 		}
@@ -342,7 +341,7 @@ func (s *AgentSandbox) Exec(ctx context.Context, sessionID, command string, out 
 	if err != nil {
 		return -1, fmt.Errorf("sandbox exec create: %w", err)
 	}
-	att, err := s.cli.ContainerExecAttach(ctx, created.ID, container.ExecAttachOptions{})
+	att, err := s.cli.ExecAttach(ctx, created.ID, client.ExecAttachOptions{})
 	if err != nil {
 		return -1, fmt.Errorf("sandbox exec attach: %w", err)
 	}
@@ -375,8 +374,8 @@ func (s *AgentSandbox) Exec(ctx context.Context, sessionID, command string, out 
 	return s.execExitCode(ctx, created.ID)
 }
 
-func (s *AgentSandbox) execCreate(ctx context.Context, containerID, command string) (container.ExecCreateResponse, error) {
-	return s.cli.ContainerExecCreate(ctx, containerID, container.ExecOptions{
+func (s *AgentSandbox) execCreate(ctx context.Context, containerID, command string) (client.ExecCreateResult, error) {
+	return s.cli.ExecCreate(ctx, containerID, client.ExecCreateOptions{
 		User:         agentSandboxUser,
 		WorkingDir:   agentSandboxWorkdir,
 		AttachStdout: true,
@@ -388,7 +387,7 @@ func (s *AgentSandbox) execCreate(ctx context.Context, containerID, command stri
 // isContainerGone reports an exec-create failure caused by the container
 // no longer existing or running.
 func isContainerGone(err error) bool {
-	return errdefs.IsNotFound(err) || errdefs.IsConflict(err) ||
+	return cerrdefs.IsNotFound(err) || cerrdefs.IsConflict(err) ||
 		strings.Contains(err.Error(), "is not running")
 }
 
@@ -408,7 +407,7 @@ func (s *AgentSandbox) forget(sessionID, containerID string) {
 	sess.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_ = s.cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true})
+	_, _ = s.cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true})
 	s.logWarning("agent sandbox: container %s of session %s was gone, replacing it", shortID(containerID), sessionID)
 }
 
@@ -417,7 +416,7 @@ func (s *AgentSandbox) forget(sessionID, containerID string) {
 // still-Running exec is polled briefly instead of reporting a bogus 0.
 func (s *AgentSandbox) execExitCode(ctx context.Context, execID string) (int, error) {
 	for i := 0; ; i++ {
-		insp, err := s.cli.ContainerExecInspect(ctx, execID)
+		insp, err := s.cli.ExecInspect(ctx, execID, client.ExecInspectOptions{})
 		if err != nil {
 			return -1, fmt.Errorf("sandbox exec inspect: %w", err)
 		}
@@ -498,15 +497,15 @@ func (s *AgentSandbox) create(ctx context.Context, sessionID string) (string, er
 		Network:             s.network,
 	})
 	name := agentSandboxName(sessionID)
-	resp, err := s.cli.ContainerCreate(ctx, cfg, hc, nil, nil, name)
-	if err != nil && errdefs.IsConflict(err) {
-		resp, err = s.cli.ContainerCreate(ctx, cfg, hc, nil, nil, agentSandboxName(sessionID))
+	resp, err := s.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hc, Name: name})
+	if err != nil && cerrdefs.IsConflict(err) {
+		resp, err = s.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hc, Name: agentSandboxName(sessionID)})
 	}
 	if err != nil {
 		return "", fmt.Errorf("sandbox create: %w", err)
 	}
-	if err := s.cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
-		_ = s.cli.ContainerRemove(context.Background(), resp.ID, container.RemoveOptions{Force: true})
+	if _, err := s.cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
+		_, _ = s.cli.ContainerRemove(context.Background(), resp.ID, client.ContainerRemoveOptions{Force: true})
 		return "", fmt.Errorf("sandbox start: %w", err)
 	}
 	s.logInfo("agent sandbox: started %s for session %s (image %s)", shortID(resp.ID), sessionID, s.image)
@@ -519,7 +518,7 @@ func (s *AgentSandbox) ensureImage(ctx context.Context) error {
 		return nil
 	}
 	s.logInfo("agent sandbox: pulling image %s", s.image)
-	r, err := s.cli.ImagePull(ctx, s.image, image.PullOptions{})
+	r, err := s.cli.ImagePull(ctx, s.image, client.ImagePullOptions{})
 	if err != nil {
 		return fmt.Errorf("sandbox image pull %s: %w", s.image, err)
 	}
@@ -559,7 +558,7 @@ func (s *AgentSandbox) Close(ctx context.Context, sessionID string) error {
 	}
 	id := sess.containerID
 	sess.containerID = ""
-	if err := s.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+	if _, err := s.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("sandbox remove %s: %w", shortID(id), err)
 	}
 	s.logInfo("agent sandbox: removed %s for session %s", shortID(id), sessionID)
@@ -586,19 +585,18 @@ func (s *AgentSandbox) CloseAll(ctx context.Context) {
 // sandbox of another owner may belong to a sibling worker on a shared engine
 // and is kept. Call once at startup, before the remote execute stream opens.
 func (s *AgentSandbox) ReconcileOrphans(ctx context.Context, ownerID string) (removed int) {
-	f := filters.NewArgs()
-	f.Add("label", AgentSandboxLabel+"=true")
-	list, err := s.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: f})
+	f := client.Filters{}.Add("label", AgentSandboxLabel+"=true")
+	list, err := s.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
 	if err != nil {
 		s.logWarning("agent sandbox: orphan list failed: %v", err)
 		return 0
 	}
-	for _, c := range list {
+	for _, c := range list.Items {
 		ours := ownerID != "" && c.Labels[agentSandboxOwnerLabel] == ownerID
-		if !ours && !isTerminalState(c.State) {
+		if !ours && !isTerminalState(string(c.State)) {
 			continue
 		}
-		if err := s.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil {
+		if _, err := s.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 			s.logWarning("agent sandbox: orphan remove %s failed: %v", shortID(c.ID), err)
 			continue
 		}

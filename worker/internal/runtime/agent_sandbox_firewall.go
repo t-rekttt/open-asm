@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 // The agent sandbox bridge gets a fixed interface name, so firewall rules can
@@ -76,11 +76,11 @@ func sandboxFirewallScript(iface string) string {
 }
 
 type firewallHelperAPI interface {
-	ContainerCreate(ctx context.Context, config *container.Config, hostConfig *container.HostConfig, networkingConfig *network.NetworkingConfig, platform *ocispec.Platform, containerName string) (container.CreateResponse, error)
-	ContainerStart(ctx context.Context, containerID string, options container.StartOptions) error
-	ContainerWait(ctx context.Context, containerID string, condition container.WaitCondition) (<-chan container.WaitResponse, <-chan error)
-	ContainerLogs(ctx context.Context, containerID string, options container.LogsOptions) (io.ReadCloser, error)
-	ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error
+	ContainerCreate(ctx context.Context, options client.ContainerCreateOptions) (client.ContainerCreateResult, error)
+	ContainerStart(ctx context.Context, containerID string, options client.ContainerStartOptions) (client.ContainerStartResult, error)
+	ContainerWait(ctx context.Context, containerID string, options client.ContainerWaitOptions) client.ContainerWaitResult
+	ContainerLogs(ctx context.Context, containerID string, options client.ContainerLogsOptions) (client.ContainerLogsResult, error)
+	ContainerRemove(ctx context.Context, containerID string, options client.ContainerRemoveOptions) (client.ContainerRemoveResult, error)
 }
 
 // applySandboxFirewall runs sandboxFirewallScript in a one-shot container of
@@ -104,22 +104,22 @@ func applySandboxFirewall(ctx context.Context, api firewallHelperAPI, image, ifa
 		NetworkMode: "host",
 		CapAdd:      []string{"NET_ADMIN", "NET_RAW"},
 	}
-	resp, err := api.ContainerCreate(ctx, cfg, hc, nil, nil, "")
+	resp, err := api.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hc})
 	if err != nil {
 		return fmt.Errorf("firewall helper create: %w", err)
 	}
 	defer func() {
-		_ = api.ContainerRemove(context.Background(), resp.ID, container.RemoveOptions{Force: true})
+		_, _ = api.ContainerRemove(context.Background(), resp.ID, client.ContainerRemoveOptions{Force: true})
 	}()
-	if err := api.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := api.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("firewall helper start: %w", err)
 	}
-	statusCh, errCh := api.ContainerWait(ctx, resp.ID, container.WaitConditionNotRunning)
+	wait := api.ContainerWait(ctx, resp.ID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 	var code int64
 	select {
-	case st := <-statusCh:
+	case st := <-wait.Result:
 		code = st.StatusCode
-	case err := <-errCh:
+	case err := <-wait.Error:
 		return fmt.Errorf("firewall helper wait: %w", err)
 	case <-ctx.Done():
 		return fmt.Errorf("firewall helper: %w", ctx.Err())
@@ -131,7 +131,7 @@ func applySandboxFirewall(ctx context.Context, api firewallHelperAPI, image, ifa
 }
 
 func helperOutput(ctx context.Context, api firewallHelperAPI, id string) string {
-	r, err := api.ContainerLogs(ctx, id, container.LogsOptions{ShowStdout: true, ShowStderr: true, Tail: "5"})
+	r, err := api.ContainerLogs(ctx, id, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Tail: "5"})
 	if err != nil {
 		return "(no output)"
 	}

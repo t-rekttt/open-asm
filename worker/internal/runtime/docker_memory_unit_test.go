@@ -3,9 +3,10 @@ package runtime
 import (
 	"context"
 	"errors"
+	"github.com/moby/moby/client"
 	"testing"
 
-	"github.com/docker/docker/api/types/system"
+	"github.com/moby/moby/api/types/system"
 )
 
 // Phase 1 shipped a unit bug: resource.ToRuntimeOpts returns Memory in BYTES
@@ -64,7 +65,9 @@ type fakeInfoer struct {
 	err  error
 }
 
-func (f fakeInfoer) Info(context.Context) (system.Info, error) { return f.info, f.err }
+func (f fakeInfoer) Info(context.Context, client.InfoOptions) (client.SystemInfoResult, error) {
+	return client.SystemInfoResult{Info: f.info}, f.err
+}
 
 func TestDetectCPUQuotaUnsupported(t *testing.T) {
 	if !detectCPUQuotaUnsupported(context.Background(), fakeInfoer{info: system.Info{CPUCfsQuota: false}}) {

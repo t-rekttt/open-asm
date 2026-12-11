@@ -5,16 +5,16 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 // Integration tests against a real Docker engine. They change the host's
@@ -36,7 +36,7 @@ func dockerIT(t *testing.T) (*client.Client, string) {
 	if img == "" {
 		t.Fatal("OASM_DOCKER_IT_IMAGE is required")
 	}
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,13 +46,15 @@ func dockerIT(t *testing.T) (*client.Client, string) {
 func itRun(t *testing.T, cli *client.Client, img, name string, hc *container.HostConfig, cmd ...string) string {
 	t.Helper()
 	ctx := context.Background()
-	_ = cli.ContainerRemove(ctx, name, container.RemoveOptions{Force: true})
-	resp, err := cli.ContainerCreate(ctx, &container.Config{Image: img, Cmd: cmd}, hc, nil, nil, name)
+	_, _ = cli.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true})
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: &container.Config{Image: img, Cmd: cmd}, HostConfig: hc, Name: name})
 	if err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
-	t.Cleanup(func() { _ = cli.ContainerRemove(context.Background(), resp.ID, container.RemoveOptions{Force: true}) })
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	t.Cleanup(func() {
+		_, _ = cli.ContainerRemove(context.Background(), resp.ID, client.ContainerRemoveOptions{Force: true})
+	})
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("start %s: %v", name, err)
 	}
 	return resp.ID
@@ -62,18 +64,18 @@ func itRun(t *testing.T, cli *client.Client, img, name string, hc *container.Hos
 func itExec(t *testing.T, cli *client.Client, id string, cmd ...string) (int, string) {
 	t.Helper()
 	ctx := context.Background()
-	ex, err := cli.ContainerExecCreate(ctx, id, container.ExecOptions{Cmd: cmd, AttachStdout: true, AttachStderr: true})
+	ex, err := cli.ExecCreate(ctx, id, client.ExecCreateOptions{Cmd: cmd, AttachStdout: true, AttachStderr: true})
 	if err != nil {
 		t.Fatalf("exec create: %v", err)
 	}
-	att, err := cli.ContainerExecAttach(ctx, ex.ID, container.ExecAttachOptions{})
+	att, err := cli.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
 	if err != nil {
 		t.Fatalf("exec attach: %v", err)
 	}
 	var out bytes.Buffer
 	_, _ = stdcopy.StdCopy(&out, &out, att.Reader)
 	att.Close()
-	in, err := cli.ContainerExecInspect(ctx, ex.ID)
+	in, err := cli.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
 	if err != nil {
 		t.Fatalf("exec inspect: %v", err)
 	}
@@ -82,11 +84,11 @@ func itExec(t *testing.T, cli *client.Client, id string, cmd ...string) (int, st
 
 func itContainerIP(t *testing.T, cli *client.Client, id, net string) string {
 	t.Helper()
-	j, err := cli.ContainerInspect(context.Background(), id)
+	res, err := cli.ContainerInspect(context.Background(), id, client.ContainerInspectOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return j.NetworkSettings.Networks[net].IPAddress
+	return res.Container.NetworkSettings.Networks[net].IPAddress.String()
 }
 
 // The sandbox firewall, installed by the real helper container, stops a
@@ -95,12 +97,14 @@ func itContainerIP(t *testing.T, cli *client.Client, id, net string) string {
 func TestDockerITAgentSandboxFirewall(t *testing.T) {
 	cli, img := dockerIT(t)
 	ctx := context.Background()
-	_ = cli.NetworkRemove(ctx, agentSandboxNetwork)
+	_, _ = cli.NetworkRemove(ctx, agentSandboxNetwork, client.NetworkRemoveOptions{})
 	netName, iface := ensureAgentSandboxNetwork(ctx, cli, t.Logf)
 	if netName != agentSandboxNetwork || iface != agentSandboxBridge {
 		t.Fatalf("network = %q, interface = %q", netName, iface)
 	}
-	t.Cleanup(func() { _ = cli.NetworkRemove(context.Background(), agentSandboxNetwork) })
+	t.Cleanup(func() {
+		_, _ = cli.NetworkRemove(context.Background(), agentSandboxNetwork, client.NetworkRemoveOptions{})
+	})
 
 	private := os.Getenv("OASM_DOCKER_IT_PRIVATE")
 	if private == "" {
@@ -164,11 +168,12 @@ func TestDockerITAgentSandboxFirewall(t *testing.T) {
 			c.Close()
 		}
 	}()
-	n, err := cli.NetworkInspect(ctx, agentSandboxNetwork, network.InspectOptions{})
+	nr, err := cli.NetworkInspect(ctx, agentSandboxNetwork, client.NetworkInspectOptions{})
+	n := nr.Network
 	if err != nil || len(n.IPAM.Config) == 0 {
 		t.Fatalf("inspect sandbox network: %v", err)
 	}
-	gw := n.IPAM.Config[0].Gateway
+	gw := n.IPAM.Config[0].Gateway.String()
 	if code, _ := itExec(t, cli, sandbox, "nc", "-z", "-w", "2", gw, "18081"); code == 0 {
 		t.Fatalf("the sandbox still reaches the host at %s", gw)
 	}
@@ -229,17 +234,17 @@ func TestDockerITNoExternalDNS(t *testing.T) {
 	itDNSServer(t, "172.17.0.1:53")
 
 	const netName = "oasm-it-connectors"
-	_ = cli.NetworkRemove(ctx, netName)
-	if _, err := cli.NetworkCreate(ctx, netName, network.CreateOptions{Driver: "bridge"}); err != nil {
+	_, _ = cli.NetworkRemove(ctx, netName, client.NetworkRemoveOptions{})
+	if _, err := cli.NetworkCreate(ctx, netName, client.NetworkCreateOptions{Driver: "bridge"}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cli.NetworkRemove(context.Background(), netName) })
+	t.Cleanup(func() { _, _ = cli.NetworkRemove(context.Background(), netName, client.NetworkRemoveOptions{}) })
 	itRun(t, cli, img, "oasm-it-peer", &container.HostConfig{NetworkMode: netName})
 
 	for _, network := range []string{"", netName} {
 		// Control: a container with an answering DNS server resolves it.
 		ctl := itRun(t, cli, img, "oasm-it-control"+strings.ReplaceAll(network, "oasm-it", ""), &container.HostConfig{
-			DNS: []string{"172.17.0.1"}, NetworkMode: container.NetworkMode(network),
+			DNS: []netip.Addr{netip.MustParseAddr("172.17.0.1")}, NetworkMode: container.NetworkMode(network),
 		})
 		if code, out := itExec(t, cli, ctl, "getent", "hosts", "probe.test"); code != 0 || !strings.Contains(out, "93.184.215.99") {
 			t.Fatalf("control on %q: probe.test = %q (exit %d), want 93.184.215.99", network, out, code)
@@ -258,7 +263,9 @@ func TestDockerITNoExternalDNS(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Create on %q: %v", network, err)
 		}
-		t.Cleanup(func() { _ = cli.ContainerRemove(context.Background(), h.ID, container.RemoveOptions{Force: true}) })
+		t.Cleanup(func() {
+			_, _ = cli.ContainerRemove(context.Background(), h.ID, client.ContainerRemoveOptions{Force: true})
+		})
 
 		if code, out := itExec(t, cli, h.ID, "getent", "hosts", "pinned.test"); code != 0 || !strings.Contains(out, "93.184.215.14") {
 			t.Fatalf("on %q: pinned.test = %q (exit %d), want the pinned address", network, out, code)

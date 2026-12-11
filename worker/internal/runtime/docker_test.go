@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -16,10 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 func TestDockerRuntimeCreateRequiresImage(t *testing.T) {
@@ -428,27 +428,29 @@ func TestBuildContainerEnvNoInputs(t *testing.T) {
 // NOT taken by registering handlers that t.Fatal on invocation.
 type stubInspector struct {
 	containerInspect func(ctx context.Context, id string) (container.InspectResponse, error)
-	networkInspect   func(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error)
-	serverVersion    func(ctx context.Context) (types.Version, error)
+	networkInspect   func(ctx context.Context, id string, opts client.NetworkInspectOptions) (network.Network, error)
+	serverVersion    func(ctx context.Context) (client.ServerVersionResult, error)
 }
 
-func (s *stubInspector) ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error) {
+func (s *stubInspector) ContainerInspect(ctx context.Context, id string, _ client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
 	if s.containerInspect == nil {
-		return container.InspectResponse{}, errors.New("stub: ContainerInspect not configured")
+		return client.ContainerInspectResult{}, errors.New("stub: ContainerInspect not configured")
 	}
-	return s.containerInspect(ctx, id)
+	c, err := s.containerInspect(ctx, id)
+	return client.ContainerInspectResult{Container: c}, err
 }
 
-func (s *stubInspector) NetworkInspect(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error) {
+func (s *stubInspector) NetworkInspect(ctx context.Context, id string, opts client.NetworkInspectOptions) (client.NetworkInspectResult, error) {
 	if s.networkInspect == nil {
-		return network.Inspect{}, errors.New("stub: NetworkInspect not configured")
+		return client.NetworkInspectResult{}, errors.New("stub: NetworkInspect not configured")
 	}
-	return s.networkInspect(ctx, id, opts)
+	n, err := s.networkInspect(ctx, id, opts)
+	return client.NetworkInspectResult{Network: network.Inspect{Network: n}}, err
 }
 
-func (s *stubInspector) ServerVersion(ctx context.Context) (types.Version, error) {
+func (s *stubInspector) ServerVersion(ctx context.Context, _ client.ServerVersionOptions) (client.ServerVersionResult, error) {
 	if s.serverVersion == nil {
-		return types.Version{}, errors.New("stub: ServerVersion not configured")
+		return client.ServerVersionResult{}, errors.New("stub: ServerVersion not configured")
 	}
 	return s.serverVersion(ctx)
 }
@@ -470,9 +472,9 @@ func TestResolveConnectorAddrExplicitOverride(t *testing.T) {
 			t.Fatal("override must win: ContainerInspect must not be called")
 			return container.InspectResponse{}, nil
 		},
-		networkInspect: func(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error) {
+		networkInspect: func(ctx context.Context, id string, opts client.NetworkInspectOptions) (network.Network, error) {
 			t.Fatal("override must win: NetworkInspect must not be called")
-			return network.Inspect{}, nil
+			return network.Network{}, nil
 		},
 	}
 	got := mustResolveConnectorAddr(t, di, "deadbeef", "10.0.0.9:9999", 50051, "linux")
@@ -493,14 +495,14 @@ func TestResolveConnectorAddrSelfContainer(t *testing.T) {
 			return container.InspectResponse{
 				NetworkSettings: &container.NetworkSettings{
 					Networks: map[string]*network.EndpointSettings{
-						"bridge": {IPAddress: "172.18.0.3"},
+						"bridge": {IPAddress: netip.MustParseAddr("172.18.0.3")},
 					},
 				},
 			}, nil
 		},
-		networkInspect: func(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error) {
+		networkInspect: func(ctx context.Context, id string, opts client.NetworkInspectOptions) (network.Network, error) {
 			t.Fatal("self IP found: NetworkInspect must not be called")
-			return network.Inspect{}, nil
+			return network.Network{}, nil
 		},
 	}
 	got := mustResolveConnectorAddr(t, di, "worker-container-id", "", 50051, "linux")
@@ -518,9 +520,9 @@ func TestResolveConnectorAddrDockerDesktop(t *testing.T) {
 			containerInspect: func(ctx context.Context, id string) (container.InspectResponse, error) {
 				return container.InspectResponse{}, errors.New("hostname is not a container")
 			},
-			serverVersion: func(ctx context.Context) (types.Version, error) {
+			serverVersion: func(ctx context.Context) (client.ServerVersionResult, error) {
 				t.Fatal("desktop host.docker.internal is built-in: ServerVersion must not be called")
-				return types.Version{}, nil
+				return client.ServerVersionResult{}, nil
 			},
 		}
 		got := mustResolveConnectorAddr(t, di, "my-laptop", "", 50051, goos)
@@ -539,16 +541,16 @@ func TestResolveConnectorAddrLinuxBridgeGateway(t *testing.T) {
 		containerInspect: func(ctx context.Context, id string) (container.InspectResponse, error) {
 			return container.InspectResponse{}, errors.New("hostname is not a container")
 		},
-		networkInspect: func(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error) {
+		networkInspect: func(ctx context.Context, id string, opts client.NetworkInspectOptions) (network.Network, error) {
 			if id != "bridge" {
 				t.Fatalf("NetworkInspect(%q), want %q", id, "bridge")
 			}
-			return network.Inspect{
-				IPAM: network.IPAM{Config: []network.IPAMConfig{{Gateway: "172.18.0.1"}}},
+			return network.Network{
+				IPAM: network.IPAM{Config: []network.IPAMConfig{{Gateway: netip.MustParseAddr("172.18.0.1")}}},
 			}, nil
 		},
-		serverVersion: func(ctx context.Context) (types.Version, error) {
-			return types.Version{APIVersion: "1.40"}, nil
+		serverVersion: func(ctx context.Context) (client.ServerVersionResult, error) {
+			return client.ServerVersionResult{APIVersion: "1.40"}, nil
 		},
 	}
 	got := mustResolveConnectorAddr(t, di, "my-server", "", 50051, "linux")
@@ -564,8 +566,8 @@ func TestResolveConnectorAddrLinuxFallback(t *testing.T) {
 		containerInspect: func(ctx context.Context, id string) (container.InspectResponse, error) {
 			return container.InspectResponse{}, errors.New("hostname is not a container")
 		},
-		networkInspect: func(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error) {
-			return network.Inspect{}, errors.New("bridge network not found")
+		networkInspect: func(ctx context.Context, id string, opts client.NetworkInspectOptions) (network.Network, error) {
+			return network.Network{}, errors.New("bridge network not found")
 		},
 	}
 	got := mustResolveConnectorAddr(t, di, "my-server", "", 50051, "linux")
@@ -1203,16 +1205,16 @@ func TestResolvePrefersIPv4Gateway(t *testing.T) {
 		containerInspect: func(ctx context.Context, id string) (container.InspectResponse, error) {
 			return container.InspectResponse{}, errors.New("hostname is not a container")
 		},
-		networkInspect: func(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error) {
-			return network.Inspect{
+		networkInspect: func(ctx context.Context, id string, opts client.NetworkInspectOptions) (network.Network, error) {
+			return network.Network{
 				IPAM: network.IPAM{Config: []network.IPAMConfig{
-					{Gateway: "fdc4:f303:9324::254"}, // IPv6 ULA — first, unreachable from containers
-					{Gateway: "172.18.0.1"},
+					{Gateway: netip.MustParseAddr("fdc4:f303:9324::254")}, // IPv6 ULA — first, unreachable from containers
+					{Gateway: netip.MustParseAddr("172.18.0.1")},
 				}},
 			}, nil
 		},
-		serverVersion: func(ctx context.Context) (types.Version, error) {
-			return types.Version{APIVersion: "1.40"}, nil
+		serverVersion: func(ctx context.Context) (client.ServerVersionResult, error) {
+			return client.ServerVersionResult{APIVersion: "1.40"}, nil
 		},
 	}
 	got := mustResolveConnectorAddr(t, di, "my-server", "", 50051, "linux")
@@ -1231,13 +1233,13 @@ func TestResolveSkipsIPv6UnlessExplicitOverride(t *testing.T) {
 		containerInspect: func(ctx context.Context, id string) (container.InspectResponse, error) {
 			return container.InspectResponse{}, errors.New("hostname is not a container")
 		},
-		networkInspect: func(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error) {
-			return network.Inspect{
-				IPAM: network.IPAM{Config: []network.IPAMConfig{{Gateway: "fdc4:f303:9324::254"}}},
+		networkInspect: func(ctx context.Context, id string, opts client.NetworkInspectOptions) (network.Network, error) {
+			return network.Network{
+				IPAM: network.IPAM{Config: []network.IPAMConfig{{Gateway: netip.MustParseAddr("fdc4:f303:9324::254")}}},
 			}, nil
 		},
-		serverVersion: func(ctx context.Context) (types.Version, error) {
-			return types.Version{APIVersion: "1.40"}, nil
+		serverVersion: func(ctx context.Context) (client.ServerVersionResult, error) {
+			return client.ServerVersionResult{APIVersion: "1.40"}, nil
 		},
 	}
 	got := mustResolveConnectorAddr(t, di6, "my-server", "", 50051, "linux")
@@ -1284,12 +1286,12 @@ func TestResolveConnectorAddrLinuxHostTerminalUsesHostGateway(t *testing.T) {
 		containerInspect: func(ctx context.Context, id string) (container.InspectResponse, error) {
 			return container.InspectResponse{}, errors.New("hostname is not a container")
 		},
-		networkInspect: func(ctx context.Context, id string, opts network.InspectOptions) (network.Inspect, error) {
+		networkInspect: func(ctx context.Context, id string, opts client.NetworkInspectOptions) (network.Network, error) {
 			t.Fatal("host.docker.internal wins: NetworkInspect must not be called")
-			return network.Inspect{}, nil
+			return network.Network{}, nil
 		},
-		serverVersion: func(ctx context.Context) (types.Version, error) {
-			return types.Version{APIVersion: "1.41"}, nil
+		serverVersion: func(ctx context.Context) (client.ServerVersionResult, error) {
+			return client.ServerVersionResult{APIVersion: "1.41"}, nil
 		},
 	}
 	got := mustResolveConnectorAddr(t, di, "my-server", "", 50051, "linux")
