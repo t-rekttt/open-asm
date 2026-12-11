@@ -79,6 +79,10 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 	log := NewTuiLogger(events, "System")
 	screenshotLog = NewTuiLogger(events, "Screenshot")
 	screenshotPublicOnly = cfg.AgentSandbox
+	directTargetsPublicOnly = cfg.AgentSandbox
+	if allow, err := egress.ParseAllow(cfg.EgressAllow); err == nil {
+		directTargetsAllow = allow
+	}
 
 	var dialOpts []grpc.DialOption
 	if cfg.TLS.Enabled {
@@ -525,6 +529,7 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 						// NewServer bound the listener with Routes and the
 						// proxy address policy wired in.
 						upstreamIn.EgressListening = true
+						connectorsProxied.Store(true)
 						upstreamIn.SelfAddrsKnown = selfKnown
 						agentEgress = &agentProxy{runs: runs, port: egressServer.Port(), grpcHost: cfg.GrpcHost, recorder: recorder, systemBundle: sysBundle}
 						if interceptor != nil {

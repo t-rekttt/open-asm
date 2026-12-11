@@ -37,3 +37,17 @@ iptables -I INPUT -i "$IF" -j DROP
 The last rule stops sandboxes from reaching services on the host itself. It
 also blocks DNS answered by the host, so keep it only if the daemon's DNS for
 the network is external, or allow the resolver first.
+
+## Scans that bypass the egress proxy
+
+Built-in host tools and connectors with manifest `egress: direct` (raw port
+scanners) do not go through the egress proxy. On a shared worker
+(`WORKER_AGENT_SANDBOX` on) the worker checks their target before it runs
+them. It refuses a target that is a non-public IP or range, a loopback or
+cloud metadata name, or a name that resolves to a non-public address. Ranges
+listed in `WORKER_EGRESS_ALLOW` stay allowed. The same check covers every
+connector while the egress proxy is off or failed to start.
+
+The tool resolves the name again when it runs, so a name whose answer changes
+between the two lookups can still reach a private address. The firewall rules
+above, applied to the connector network as well, close that gap.

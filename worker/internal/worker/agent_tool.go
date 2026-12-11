@@ -115,6 +115,12 @@ func runAgentTool(ctx context.Context, sessionID, ownerID string, run *pb.ToolRu
 		fail("tool, image and target are required")
 		return
 	}
+	if connectorBypassesProxy(run.GetDirectEgress()) {
+		if msg := vetDirectTargets(ctx, run.GetTarget()); msg != "" {
+			fail(msg)
+			return
+		}
+	}
 	if ok, retryIn := imageBackoff.Allow(run.GetImage()); !ok {
 		fail(fmt.Sprintf("image is backing off after a failure, retry in %s", retryIn.Round(time.Second)))
 		return

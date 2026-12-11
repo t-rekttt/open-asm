@@ -220,6 +220,24 @@ func processJob(ctx context.Context, job *pb.Job, grpcClient *grpcclient.Client,
 
 	category := job.GetCategory()
 
+	// A shared worker scans only public targets with tools that bypass the
+	// egress proxy. Checked before any container start or host command.
+	var jobInputs map[string]any
+	if in := job.GetInputs(); in != nil {
+		jobInputs = in.AsMap()
+	}
+	if msg := vetDirectTargets(ctx, jobDirectTargets(job.GetAsset().GetValue(), job.GetImage(), job.GetDirectEgress(), cmdStr, jobInputs)...); msg != "" {
+		Emit(events, TuiEvent{
+			Type:     EventJobCompleted,
+			JobID:    job.Id,
+			Success:  false,
+			ErrorMsg: msg,
+			Duration: time.Since(startTime),
+		})
+		submitCategoryError(ctx, grpcClient, events, job.Id, category, msg)
+		return true, false
+	}
+
 	// Connector path: image-based execution via Docker runtime.
 	// processJob returns immediately after Submit; cleanup runs asynchronously
 	// in handleConnectorResult when the container exits or connector signals Done.
