@@ -164,6 +164,10 @@ func poolKeyFor(spec JobSpec) string {
 		sum := sha256.Sum256([]byte(strings.Join(hosts, "\n")))
 		key += "#hosts:" + hex.EncodeToString(sum[:8])
 	}
+	if spec.NoExternalDNS {
+		// Its DNS is fixed at create: never hand it to a job that needs DNS.
+		key += "#nodns"
+	}
 	if spec.Lane == AgentLane {
 		key += agentPoolSuffix
 	}

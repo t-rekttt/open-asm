@@ -68,7 +68,19 @@ type JobSpec struct {
 	// A shared worker pins a direct-egress scan target to the addresses it
 	// vetted, so the tool cannot resolve the name again to a private one.
 	ExtraHosts []string
+	// NoExternalDNS points the container's DNS at an address that never
+	// answers, so only ExtraHosts and container names on its networks
+	// resolve. A shared worker sets it on a connector that runs outside the
+	// egress proxy: it then reaches only its vetted target, never a name it
+	// finds while it runs (one that resolves to a private address).
+	NoExternalDNS bool
 }
+
+// unansweredDNSServer is the DNS server of a NoExternalDNS container: an
+// address of TEST-NET-1 (RFC 5737), which no network serves, so lookups fail
+// after the resolver timeout. Docker's embedded DNS still answers container
+// names on user-defined networks, so the connector reaches the worker.
+const unansweredDNSServer = "192.0.2.1"
 
 type RuntimeOpts struct {
 	CPU            int

@@ -301,3 +301,9 @@ func TestPoolKeyForSeparatesPinnedHosts(t *testing.T) {
 		t.Fatal("a pinned agent job lost the agent pool suffix")
 	}
 }
+
+func TestPoolKeyForSeparatesNoExternalDNS(t *testing.T) {
+	if poolKeyFor(JobSpec{Image: "img", NoExternalDNS: true}) == poolKeyFor(JobSpec{Image: "img"}) {
+		t.Fatal("a container without external DNS shares the pool key of one with it")
+	}
+}

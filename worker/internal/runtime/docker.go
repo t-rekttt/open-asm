@@ -826,6 +826,10 @@ func (d *DockerRuntime) Create(ctx context.Context, spec JobSpec, opts RuntimeOp
 		},
 	}
 	applyDefaultIsolation(hostConfig)
+	if spec.NoExternalDNS {
+		hostConfig.DNS = []string{unansweredDNSServer}
+		hostConfig.DNSOptions = []string{"timeout:1", "attempts:1"}
+	}
 	if d.connectorNetwork != "" {
 		hostConfig.NetworkMode = container.NetworkMode(d.connectorNetwork)
 	}

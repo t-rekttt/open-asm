@@ -1429,6 +1429,27 @@ func TestCreateAddsPinnedExtraHosts(t *testing.T) {
 	}
 }
 
+// A NoExternalDNS container gets the unanswered DNS server; others keep the
+// daemon's DNS.
+func TestCreateNoExternalDNS(t *testing.T) {
+	for _, blocked := range []bool{true, false} {
+		engine := newFakeDockerEngine()
+		r := newFakeDockerRuntime(t, engine, &captureLogger{})
+		if _, err := r.Create(context.Background(), JobSpec{
+			Tool:          "nmap",
+			Image:         "ghcr.io/open-asm/nmap:1.0",
+			JobID:         "job-1",
+			DirectEgress:  true,
+			NoExternalDNS: blocked,
+		}, RuntimeOpts{}); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if got := strings.Contains(engine.createBody, unansweredDNSServer); got != blocked {
+			t.Fatalf("NoExternalDNS=%v: DNS server in create body = %v: %s", blocked, got, engine.createBody)
+		}
+	}
+}
+
 // A 409 Conflict on create (stale container holding the tool/exec name) must
 // retry once with a fresh random suffix and succeed.
 func TestCreateRetriesOn409NameConflict(t *testing.T) {

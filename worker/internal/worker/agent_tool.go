@@ -143,6 +143,9 @@ func runAgentTool(ctx context.Context, sessionID, ownerID string, run *pb.ToolRu
 		// files, so reuse across sessions could cross workspaces.
 		WorkspaceID: agentToolTenant(sessionID),
 		ExtraHosts:  extraHostsFor(pinned),
+		// Outside the egress proxy on a shared worker: reach the vetted
+		// target only, not names found while running.
+		NoExternalDNS: directTargetsPublicOnly && connectorBypassesProxy(run.GetDirectEgress()),
 	}
 	// No JobTimeoutSecondsKey: the manager requires it above the connect
 	// timeout, while the agent budget is shorter. drainAgentTool enforces it.

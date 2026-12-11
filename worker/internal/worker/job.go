@@ -658,6 +658,9 @@ func processConnectorJob(ctx context.Context, job *pb.Job, grpcClient *grpcclien
 		WorkspaceID:  job.GetWorkspaceId(),
 		ConfigInband: job.GetConfigInband(),
 		ExtraHosts:   extraHosts,
+		// Outside the egress proxy on a shared worker: the connector may
+		// reach its vetted target only, not names it finds while running.
+		NoExternalDNS: directTargetsPublicOnly && connectorBypassesProxy(job.GetDirectEgress()),
 	}
 
 	// Attach manifest resource limits (scheduling context from core-api) when

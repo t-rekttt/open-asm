@@ -433,6 +433,7 @@ func (m *Manager) Submit(ctx context.Context, spec JobSpec) (string, error) {
 			ConfigInband:   spec.ConfigInband,
 			UpstreamRouted: upstreamRouted,
 			ExtraHosts:     spec.ExtraHosts,
+			NoExternalDNS:  spec.NoExternalDNS,
 		}
 	}
 	m.mu.Unlock()
