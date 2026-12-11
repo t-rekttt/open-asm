@@ -78,6 +78,7 @@ func connectInternalNetwork(ctx context.Context, grpcClient *grpcclient.Client, 
 func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 	log := NewTuiLogger(events, "System")
 	screenshotLog = NewTuiLogger(events, "Screenshot")
+	screenshotPublicOnly = cfg.AgentSandbox
 
 	var dialOpts []grpc.DialOption
 	if cfg.TLS.Enabled {

@@ -17,6 +17,67 @@ import (
 
 var screenshotLog *TuiLogger
 
+// screenshotPublicOnly keeps screenshot jobs on public addresses. Set on a
+// shared worker (WORKER_AGENT_SANDBOX), like the agent browser: a target's
+// domain may resolve to the worker's own network or the cloud metadata
+// address, and the screenshot would hand that page back to the workspace.
+var screenshotPublicOnly bool
+
+// screenshotProxyCheck verifies once that the screenshot browser honours a
+// per-context proxy; without that, public-only cannot be enforced.
+var (
+	screenshotProxyCheckOnce sync.Once
+	screenshotProxyCheckErr  error
+)
+
+// screenshotPage opens a page for one screenshot. On a shared worker it lives
+// in its own incognito context whose traffic goes through a proxy that dials
+// public addresses only; release closes both.
+func screenshotPage(ctx context.Context, browser *rod.Browser) (*rod.Page, func(), error) {
+	if !screenshotPublicOnly {
+		page, err := stealth.Page(browser.Context(ctx))
+		if err != nil {
+			return nil, nil, err
+		}
+		return page, func() { _ = page.Close() }, nil
+	}
+
+	screenshotProxyCheckOnce.Do(func() {
+		screenshotProxyCheckErr = verifyContextProxy(context.Background(), browser)
+	})
+	if screenshotProxyCheckErr != nil {
+		return nil, nil, screenshotProxyCheckErr
+	}
+	proxy, err := newPublicProxy(func(line string) {
+		if screenshotLog != nil {
+			screenshotLog.Verbose("Blocked: %s", line)
+		}
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	b := browser.Context(ctx)
+	res, err := proto.TargetCreateBrowserContext{
+		ProxyServer:     "http://" + proxy.addr(),
+		ProxyBypassList: "<-loopback>",
+	}.Call(b)
+	if err != nil {
+		proxy.close()
+		return nil, nil, err
+	}
+	b.BrowserContextID = res.BrowserContextID
+	dispose := func() {
+		_ = proto.TargetDisposeBrowserContext{BrowserContextID: res.BrowserContextID}.Call(browser)
+		proxy.close()
+	}
+	page, err := stealth.Page(b)
+	if err != nil {
+		dispose()
+		return nil, nil, err
+	}
+	return page, func() { _ = page.Close(); dispose() }, nil
+}
+
 var userAgents = []string{
 	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
 	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
@@ -93,11 +154,11 @@ func TakeScreenshotBase64(ctx context.Context, browser *rod.Browser, rawURL stri
 		screenshotLog.Verbose("Preparing browser for: %s", url)
 	}
 
-	page, err := stealth.Page(browser.Context(ctx))
+	page, release, err := screenshotPage(ctx, browser)
 	if err != nil {
 		return "", fmt.Errorf("failed to create stealth page: %w", err)
 	}
-	defer func() { _ = page.Close() }()
+	defer release()
 
 	_ = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
 		Width:             1920,
