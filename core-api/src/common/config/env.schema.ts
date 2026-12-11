@@ -24,6 +24,8 @@ const boolean = z.enum(['true', 'false'], {
   errorMap: () => ({ message: 'must be true or false' }),
 });
 
+const nonNegativeInt = z.string().regex(/^\d+$/, 'must be a whole number');
+
 const ipList = z.string().superRefine((value, ctx) => {
   const invalid = parseTrustedProxies(value).filter((entry) => !isIpOrCidr(entry));
   if (invalid.length > 0) {
@@ -52,6 +54,8 @@ const envSchema = z
     BASE_URL: optional(url(['http:', 'https:'], 'an http(s) URL')),
     TRUSTED_PROXIES: optional(ipList),
     AUTH_RATE_LIMIT_DISABLED: optional(boolean),
+    API_RATE_LIMIT_MAX: optional(nonNegativeInt),
+    API_RATE_LIMIT_WINDOW_SECONDS: optional(nonNegativeInt),
   })
   .passthrough();
 

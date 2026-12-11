@@ -2,6 +2,7 @@ import { resolveTrustedOrigins } from '@/common/config/allowed-origins';
 import { API_GLOBAL_PREFIX, AUTH_INSTANCE_KEY, CACHE_STATIC_RESOURCE } from '@/common/constants/app.constants';
 import { DomainExceptionFilter } from '@/common/filters/domain-exception.filter';
 import { AuthGuard } from '@/common/guards/auth.guard';
+import { apiRateLimitMiddlewareFromEnv } from '@/common/middleware/api-rate-limit.middleware';
 import { requestIdMiddleware } from '@/common/middleware/request-id.middleware';
 import { UserPresenceService } from '@/modules/auth/user-presence.service';
 import { I18nValidationExceptionFilter, I18nValidationPipe } from 'nestjs-i18n';
@@ -55,6 +56,11 @@ export function configureApp(app: NestNodeApplication): void {
   // First in the chain so every downstream middleware/guard/handler and the
   // audit log share the same requestId (X-Request-Id round-trip).
   app.use(requestIdMiddleware);
+
+  // Per-client request budget, before any route does work for the request
+  // (API_RATE_LIMIT_MAX per API_RATE_LIMIT_WINDOW_SECONDS; 0 turns it off).
+  const rateLimit = apiRateLimitMiddlewareFromEnv();
+  if (rateLimit) app.use(rateLimit);
 
   app.useStaticAssets(path.join(__dirname, '..', '..', 'public'), {
     prefix: '/api/static/',

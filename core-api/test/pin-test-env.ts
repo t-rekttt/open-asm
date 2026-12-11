@@ -51,6 +51,9 @@ export function pinTestEnv(): string {
    * bugs. `auth.ts` reads this flag; production never sets it.
    */
   process.env.AUTH_RATE_LIMIT_DISABLED = 'true';
+  // The API-wide limiter (src/common/middleware/api-rate-limit.middleware.ts)
+  // would trip the same way.
+  process.env.API_RATE_LIMIT_MAX = '0';
 
   /**
    * Absolute-mode storage for e2e. An unset `STORAGE_URL_BASE` defaults to
