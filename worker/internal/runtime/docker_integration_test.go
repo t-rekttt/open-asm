@@ -24,6 +24,8 @@ import (
 // OASM_DOCKER_IT_PRIVATE is a private host:port outside Docker that the host
 // routes to and that accepts TCP (e.g. a listener in a network namespace on a
 // veth pair), the kind of address a sandbox must not reach.
+// OASM_DOCKER_IT_FIREWALL_IMAGE, when set, is the image the firewall helper
+// runs (the worker image, to check it carries iptables); default the above.
 
 func dockerIT(t *testing.T) (*client.Client, string) {
 	t.Helper()
@@ -118,7 +120,11 @@ func TestDockerITAgentSandboxFirewall(t *testing.T) {
 		t.Fatal("control: the sandbox cannot reach the private host before the firewall")
 	}
 
-	if err = applySandboxFirewall(ctx, cli, img, iface); err != nil {
+	fwImg := os.Getenv("OASM_DOCKER_IT_FIREWALL_IMAGE")
+	if fwImg == "" {
+		fwImg = img
+	}
+	if err = applySandboxFirewall(ctx, cli, fwImg, iface); err != nil {
 		t.Fatalf("apply firewall: %v", err)
 	}
 	t.Cleanup(func() {
@@ -132,7 +138,7 @@ func TestDockerITAgentSandboxFirewall(t *testing.T) {
 		}
 	})
 	// Applying twice must not duplicate the jump rules.
-	if err := applySandboxFirewall(ctx, cli, img, iface); err != nil {
+	if err := applySandboxFirewall(ctx, cli, fwImg, iface); err != nil {
 		t.Fatalf("re-apply firewall: %v", err)
 	}
 	rules, _ := exec.Command("iptables", "-S", "DOCKER-USER").CombinedOutput()

@@ -108,7 +108,7 @@ tasks:
 
   # Integration tests against a real Docker engine (agent sandbox firewall,
   # connector DNS). They change the host's iptables: run on a disposable host.
-  #   task worker:test-docker IMAGE=<image with iptables, getent, nc; default cmd keeps running> PRIVATE=<private host:port outside Docker>
+  #   task worker:test-docker IMAGE=<image with iptables, getent, nc; default cmd keeps running> PRIVATE=<private host:port outside Docker> [FIREWALL_IMAGE=<worker image>]
   test-docker:
     requires:
       vars: [IMAGE, PRIVATE]
@@ -116,6 +116,7 @@ tasks:
       OASM_DOCKER_IT: '1'
       OASM_DOCKER_IT_IMAGE: '{{.IMAGE}}'
       OASM_DOCKER_IT_PRIVATE: '{{.PRIVATE}}'
+      OASM_DOCKER_IT_FIREWALL_IMAGE: '{{.FIREWALL_IMAGE}}'
     cmds:
       - go test ./internal/runtime/ -run DockerIT -count=1 -v
 
