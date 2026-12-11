@@ -18,6 +18,11 @@ const (
 	// sandboxCommandTimeout bounds one sandboxed command. Core stops waiting
 	// for a command after 60s, so a longer run only burns a shared host.
 	sandboxCommandTimeout = 90 * time.Second
+	// hostCommandTimeout bounds one agent command run on the worker's host.
+	hostCommandTimeout = 15 * time.Minute
+	// commandWaitDelay bounds how long Wait keeps reading output after the
+	// command exits or is killed (a child may still hold the pipe).
+	commandWaitDelay = 5 * time.Second
 )
 
 // sandboxSessions tracks the sandbox containers of agent sessions across

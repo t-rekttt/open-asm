@@ -416,9 +416,19 @@ func processJob(ctx context.Context, job *pb.Job, grpcClient *grpcclient.Client,
 			cmd = exec.CommandContext(ctx, "sh", "-c", cmdStr)
 		}
 		cmd.SysProcAttr = newSysProcAttr()
+		killProcessGroupOnCancel(cmd)
 		cmd.Env = setupCmdEnv(toolPath, false)
 
-		output, err := cmd.CombinedOutput()
+		// Capped: a tool printing without end would otherwise grow the
+		// worker's memory until it dies, and core-api takes 64 MB at most.
+		capped := &cappedBuffer{limit: maxJobOutputBytes}
+		cmd.Stdout = capped
+		cmd.Stderr = capped
+		err := cmd.Run()
+		output := capped.Bytes()
+		if capped.truncated {
+			NewTuiLogger(events, "Jobs").Warning("[%s] Output over %d bytes; the rest was dropped", job.Id, maxJobOutputBytes)
+		}
 		if err != nil {
 			completed = true
 			Emit(events, TuiEvent{

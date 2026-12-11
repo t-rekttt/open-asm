@@ -97,7 +97,30 @@ type sessionSandbox struct {
 	mu        sync.Mutex
 }
 
+// validSessionID reports whether a session id from core-api is safe to use as
+// a directory name under the workspace root (and in a sandbox container's
+// name): letters, digits and ._:- only, not "." or "..". Anything else would
+// let the id point the session directory, and the RemoveAll that ends the
+// session, outside the root.
+func validSessionID(id string) bool {
+	if id == "" || len(id) > 200 || id == "." || id == ".." {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '_', r == '-', r == '.', r == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func newSessionSandbox(workspaceRoot, sessionID string, container agentCommandSandbox) (*sessionSandbox, error) {
+	if !validSessionID(sessionID) {
+		return nil, fmt.Errorf("invalid session id %q", sessionID)
+	}
 	if container != nil {
 		// The container is created lazily on the first command; no host dir,
 		// so nothing of the session ever lands on the worker's filesystem.
@@ -444,10 +467,16 @@ func executeRemoteCommand(ctx context.Context, handler remoteResultSender, sessi
 		return
 	}
 
+	// A ceiling for a command on the host: core stops waiting long before,
+	// and a runaway one would otherwise run (as the worker) forever.
+	cmdCtx, cancel := context.WithTimeout(ctx, hostCommandTimeout)
+	defer cancel()
+
 	wrappedCmd := fmt.Sprintf("(%s) 2>&1", command)
-	cmd := exec.CommandContext(ctx, "sh", "-c", wrappedCmd)
+	cmd := exec.CommandContext(cmdCtx, "sh", "-c", wrappedCmd)
 	cmd.Dir = sandbox.rootPath
 	cmd.SysProcAttr = newSysProcAttr()
+	killProcessGroupOnCancel(cmd)
 	env, runID, release := proxy.commandEnv(toolPath, sessionID, intercept, log)
 	defer release()
 	cmd.Env = env
@@ -497,6 +526,12 @@ func executeRemoteCommand(ctx context.Context, handler remoteResultSender, sessi
 	// must not keep egress under this command's identity.
 	release()
 	proxy.flush(runID)
+	if waitErr != nil && errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
+		log.Warning("Command timed out after %s: %s", hostCommandTimeout, loggableCommand(command))
+		_ = handler.SendError(ctx, fmt.Sprintf("command timed out after %s", hostCommandTimeout))
+		_ = handler.SendExit(ctx, 124)
+		return
+	}
 	if waitErr != nil {
 		if exitErr, ok := waitErr.(*exec.ExitError); ok {
 			exitCode = int32(exitErr.ExitCode())
