@@ -143,6 +143,8 @@ export default function DetailAsset() {
       {httpResponses?.favicon_url && !faviconError ? (
         <img
           src={httpResponses.favicon_url}
+          // Loaded from the scanned host: send it nothing about the console.
+          referrerPolicy="no-referrer"
           className="size-7 shrink-0 rounded-md"
           alt=""
           onError={() => setFaviconError(true)}

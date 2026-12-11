@@ -25,6 +25,8 @@ export default function AssetValue({
       {httpResponse?.favicon_url && !isImageError ? (
         <img
           src={httpResponse?.favicon_url}
+          // Loaded from the scanned host: send it nothing about the console.
+          referrerPolicy="no-referrer"
           className="rounded-full w-5 h-5"
           alt={t('assets.favicon')}
           onError={() => setIsImageError(true)}
