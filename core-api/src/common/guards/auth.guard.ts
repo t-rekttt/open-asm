@@ -146,22 +146,21 @@ export class AuthGuard implements CanActivate {
       [context.getHandler(), context.getClass()],
     );
 
-    const userRole = request.user?.role;
-    if (userRole) {
-      this.validateUserRole(rolesAccepted, userRole);
-    }
+    this.validateUserRole(rolesAccepted, request.user?.role);
     return true;
   }
 
+  /**
+   * A route that names roles admits only a user holding one of them. A user
+   * with no role at all (or a session with no user) is refused, not let by.
+   */
   private validateUserRole(
     rolesAccepted: Role[] | undefined,
-    userRole: string,
+    userRole: string | null | undefined,
   ) {
-    if (
-      rolesAccepted?.length &&
-      !(rolesAccepted as string[]).includes(userRole)
-    ) {
-      throw new ForbiddenException(`Role ${userRole} cannot access`);
+    if (!rolesAccepted?.length) return;
+    if (!userRole || !(rolesAccepted as string[]).includes(userRole)) {
+      throw new ForbiddenException(`Role ${userRole ?? 'none'} cannot access`);
     }
   }
 }

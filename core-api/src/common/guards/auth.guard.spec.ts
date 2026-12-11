@@ -130,6 +130,15 @@ describe('AuthGuard', () => {
       await expect(guard.canActivate(makeContext())).resolves.toBe(true);
     });
 
+    it('rejects a user with no role on a role-restricted controller', async () => {
+      applyClassRoles(Role.ADMIN);
+      signedInAs(null as unknown as Role);
+
+      await expect(guard.canActivate(makeContext())).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
     it('leaves unguarded controllers open to any authenticated user', async () => {
       signedInAs(Role.USER);
 
