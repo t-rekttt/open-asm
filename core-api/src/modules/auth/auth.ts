@@ -59,6 +59,10 @@ export const auth: unknown = betterAuth({
       // Shown to banned accounts and to sign-ups still pending approval alike
       bannedUserMessage:
         'Your account is not active. Contact your administrator.',
+      // The column TypeORM made for the relation. better-auth 1.7 compares its
+      // schema with the database on first use and refuses every request when a
+      // column is missing.
+      schema: { session: { fields: { impersonatedBy: 'impersonatedById' } } },
     }),
     openAPI({
       path: '/docs',
@@ -159,7 +163,10 @@ export const auth: unknown = betterAuth({
   // it from the `auth.allowSignUp` system setting (closed by default), and the
   // accounts it makes wait for approval (`databaseHooks` below). Admins create
   // accounts with `/admin/create-user`.
+  // `/admin/impersonate-user` is not offered by the console and has never
+  // worked here; it stays closed until someone designs it (audit included).
   disabledPaths: [
+    '/admin/impersonate-user',
     ...AUTH_IGNORE_ROUTERS,
     '/admin/remove-user',
     '/admin/list-users',

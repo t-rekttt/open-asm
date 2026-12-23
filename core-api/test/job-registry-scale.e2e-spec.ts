@@ -1,3 +1,4 @@
+import { hashSecretToken } from '@/common/utils/secret-token.util';
 import {
   JOB_PENDING_EXPIRY_REASON,
   WORKER_TIMEOUT,
@@ -95,9 +96,11 @@ describe('Job registry at scale (e2e)', () => {
     await closeTestApp(app?.app);
   });
 
+  /** Stored with the hash of its token, returned with the token a worker holds */
   async function createWorker(): Promise<WorkerInstance> {
-    return dataSource.getRepository(WorkerInstance).save({
-      token: randomUUID(),
+    const token = randomUUID();
+    const worker = await dataSource.getRepository(WorkerInstance).save({
+      token: hashSecretToken(token),
       name: 'e2e-scale-worker',
       type: WorkerType.BUILT_IN,
       scope: WorkerScope.WORKSPACE,
@@ -107,6 +110,7 @@ describe('Job registry at scale (e2e)', () => {
       // is in the server's zone and reads back shifted on a non-UTC host.
       lastSeenAt: new Date(),
     });
+    return { ...worker, token };
   }
 
   async function createPendingJobs(count: number): Promise<Job[]> {
