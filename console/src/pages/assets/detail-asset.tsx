@@ -1,6 +1,7 @@
 import { formatDate, fromNow } from '@/lib/date-locale';
 import Page from '@/components/common/page';
 import { Badge } from '@/components/ui/badge';
+import { TlsDateBadge } from '@/components/tls-date-badge';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -10,6 +11,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useT } from '@/lib/i18n-dictionary';
 import { cn } from '@/lib/utils';
 import {
@@ -20,8 +22,6 @@ import {
   Check,
   Copy,
   Globe,
-  Loader2,
-  Lock,
   Tag,
 } from 'lucide-react';
 import { useCallback, useState } from 'react';
@@ -31,6 +31,7 @@ import HTTPXStatusCode from './components/status-code';
 import { useScreenshotQueryOptions } from '@/hooks/use-screenshot-query-options';
 import { TechnologyTooltip } from './components/technology-tooltip';
 import { asTlsInfo } from './tls-info';
+import { AnnotatedValueList, DnsRecordsTable } from './components/dns-records-table';
 
 
 /** Shared label style so every field label in the page reads the same. */
@@ -62,6 +63,78 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+/** A label over a value, the shape of every field of the loaded page. */
+function FieldSkeleton({ valueClassName }: { valueClassName: string }) {
+  return (
+    <div className="space-y-1.5">
+      <Skeleton className="h-3 w-20" />
+      <Skeleton className={cn('h-4', valueClassName)} />
+    </div>
+  );
+}
+
+/** One card section: title and description, then a grid of fields. */
+function SectionSkeleton({ fields }: { fields: number }) {
+  return (
+    <section>
+      <div className="space-y-2 px-6 pt-6">
+        <Skeleton className="h-5 w-32" />
+        <Skeleton className="h-4 w-64 max-w-full" />
+      </div>
+      <div className="grid gap-x-6 gap-y-4 px-6 pt-4 pb-6 md:grid-cols-2">
+        {Array.from({ length: fields }, (_, i) => (
+          <FieldSkeleton key={i} valueClassName={i % 2 === 0 ? 'w-48' : 'w-32'} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** The loaded page's layout, so nothing jumps when the asset arrives. */
+function DetailAssetSkeleton() {
+  return (
+    <Page
+      permission="asset.read"
+      title={
+        <div className="flex items-center gap-3">
+          <Skeleton className="size-7 shrink-0" />
+          <Skeleton className="h-7 w-64 max-w-full" />
+        </div>
+      }
+      header={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Skeleton className="h-6 w-12 rounded-full" />
+          <Skeleton className="h-6 w-16 rounded-full" />
+        </div>
+      }
+    >
+      <div className="space-y-6" role="status" aria-busy="true">
+        <Card className="gap-0 overflow-hidden py-0">
+          <section className="grid md:grid-cols-[1fr_auto]">
+            <div className="min-w-0">
+              <div className="space-y-2 px-6 pt-6">
+                <Skeleton className="h-5 w-32" />
+                <Skeleton className="h-4 w-64 max-w-full" />
+              </div>
+              <div className="space-y-4 px-6 pt-4 pb-6">
+                <FieldSkeleton valueClassName="w-72 max-w-full" />
+                <FieldSkeleton valueClassName="w-56 max-w-full" />
+              </div>
+            </div>
+            <div className="px-6 pb-6 md:w-[28rem] md:box-content md:pt-6 md:pl-0">
+              <Skeleton className="aspect-video w-full rounded-lg" />
+            </div>
+          </section>
+          <Separator />
+          <SectionSkeleton fields={3} />
+          <Separator />
+          <SectionSkeleton fields={4} />
+        </Card>
+      </div>
+    </Page>
+  );
+}
+
 export default function DetailAsset() {
   const t = useT();
   const { id } = useParams({ strict: false });
@@ -76,15 +149,7 @@ export default function DetailAsset() {
 
   if (!id) return null;
 
-  if (isLoading) {
-    return (
-      <Page permission="asset.read">
-        <div className="flex items-center justify-center h-64">
-          <Loader2 className="w-8 h-8 animate-spin" />
-        </div>
-      </Page>
-    );
-  }
+  if (isLoading) return <DetailAssetSkeleton />;
 
   if (error || !data) {
     return (
@@ -102,7 +167,10 @@ export default function DetailAsset() {
     );
   }
 
-  const { value, httpResponses, ipAddresses, tags } = data;
+  const { value, httpResponses, ipAddresses, tags, dnsRecordGroups, ipAddressDetails } = data;
+  // Details carry the geo hint; fall back to the bare addresses if absent.
+  const ipRecords = ipAddressDetails ?? (ipAddresses ?? []).map((ip) => ({ value: ip }));
+  const dnsGroups = dnsRecordGroups ?? [];
   const tls = asTlsInfo(httpResponses?.tls);
 
   // Calculate days left for SSL certificate
@@ -154,14 +222,7 @@ export default function DetailAsset() {
       )}
       <span className="truncate">{httpResponses?.title || value}</span>
       {daysLeft !== undefined && (
-        <Badge variant="outline" className={cn('gap-1 shrink-0', sslTone)}>
-          <Lock className="size-3" />
-          {daysLeft < 0
-            ? t('assets.tls.expired')
-            : daysLeft < 30
-              ? t('assets.detail.expiringSoon')
-              : t('assets.detail.valid')}
-        </Badge>
+        <TlsDateBadge date={tls?.not_after as unknown as Date} />
       )}
     </div>
   );
@@ -191,33 +252,37 @@ export default function DetailAsset() {
       <div className="space-y-6">
         <Card className="gap-0 overflow-hidden py-0" aria-label={t('assets.detail.ariaLabel')}>
 
-          <section>
-            <CardHeader className="px-6 pt-6 pb-0">
-              <CardTitle>{t('assets.detail.general')}</CardTitle>
-              <CardDescription>
-                {t('assets.detail.generalDescription')}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-x-6 gap-y-4 px-6 pt-4 pb-6 md:grid-cols-[1fr_auto]">
-              <div className="space-y-4">
-                <div>
-                  <span className={fieldLabel}>{t('assets.detail.domain')}</span>
-                  <div className="flex items-center gap-1">
-                    <span className="font-mono text-sm break-all">
-                      {value}
-                    </span>
-                    <CopyButton text={value} />
-                  </div>
-                </div>
-                {httpResponses?.title && (
+          <section className="grid md:grid-cols-[1fr_auto]">
+            <div className="min-w-0">
+              <CardHeader className="px-6 pt-6 pb-0">
+                <CardTitle>{t('assets.detail.general')}</CardTitle>
+                <CardDescription>
+                  {t('assets.detail.generalDescription')}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="px-6 pt-4 pb-6">
+                <div className="space-y-4">
                   <div>
-                    <span className={fieldLabel}>{t('assets.detail.pageTitle')}</span>
-                    <p className="text-sm break-words">{httpResponses.title}</p>
+                    <span className={fieldLabel}>{t('assets.detail.domain')}</span>
+                    <div className="flex items-center gap-1">
+                      <span className="font-mono text-sm break-all">
+                        {value}
+                      </span>
+                      <CopyButton text={value} />
+                    </div>
                   </div>
-                )}
-              </div>
-              <ScreenshotCell asset={data} />
-            </CardContent>
+                  {httpResponses?.title && (
+                    <div>
+                      <span className={fieldLabel}>{t('assets.detail.pageTitle')}</span>
+                      <p className="text-sm break-words">{httpResponses.title}</p>
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </div>
+            <div className="px-6 pb-6 md:w-[28rem] md:box-content md:pt-6 md:pl-0">
+              <ScreenshotCell asset={data} size="lg" />
+            </div>
           </section>
 
           {hasNetwork && (
@@ -234,14 +299,10 @@ export default function DetailAsset() {
                   {ipAddresses && ipAddresses.length > 0 && (
                     <div className="md:col-span-2">
                       <span className={fieldLabel}>{t('assets.detail.ipAddresses')}</span>
-                      <div className="flex flex-col gap-1">
-                        {ipAddresses.map((ip) => (
-                          <div key={ip} className="flex items-center gap-2">
-                            <span className="font-mono text-sm">{ip}</span>
-                            <CopyButton text={ip} />
-                          </div>
-                        ))}
-                      </div>
+                      <AnnotatedValueList
+                        records={ipRecords}
+                        renderValue={(ip) => <CopyButton text={ip} />}
+                      />
                     </div>
                   )}
                   {tls?.host && (
@@ -258,6 +319,23 @@ export default function DetailAsset() {
                       <span className="font-mono text-sm">{tls.port}</span>
                     </div>
                   )}
+                </CardContent>
+              </section>
+            </>
+          )}
+
+          {dnsGroups.length > 0 && (
+            <>
+              <Separator />
+              <section>
+                <CardHeader className="px-6 pt-6 pb-0">
+                  <CardTitle>{t('assets.detail.dnsRecords')}</CardTitle>
+                </CardHeader>
+                <CardContent className="px-6 pt-4 pb-6">
+                  <DnsRecordsTable
+                    groups={dnsGroups}
+                    renderValue={(record) => <CopyButton text={record} />}
+                  />
                 </CardContent>
               </section>
             </>
@@ -349,7 +427,10 @@ export default function DetailAsset() {
                 <CardContent className="px-6 pt-4 pb-6">
                   <div className="flex flex-wrap gap-2">
                     {techs.map((item) => (
-                      <TechnologyTooltip tech={item} key={item.name} />
+                      <TechnologyTooltip
+                        tech={item}
+                        key={`${item.name}:${item.version ?? ''}`}
+                      />
                     ))}
                   </div>
                 </CardContent>
@@ -368,7 +449,7 @@ export default function DetailAsset() {
                 <CardContent className="px-6 pt-4 pb-6">
                   <div className="relative">
                     <div className="bg-muted/50 rounded-lg p-4 border">
-                      <pre className="whitespace-pre-wrap leading-relaxed text-sm font-mono overflow-x-auto">
+                      <pre className="whitespace-pre-wrap leading-relaxed text-sm font-mono overflow-x-auto rounded-lg bg-code p-4">
                         {httpResponses.raw_header}
                       </pre>
                     </div>

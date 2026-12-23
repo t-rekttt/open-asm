@@ -440,7 +440,7 @@ export class ProjectWorkflowsService {
 
     const steps: PipelineStep[] = inputs.map((input) => {
       const tool = toolById.get(input.toolId)!;
-      if (tool.type === WorkerType.CONNECTOR) {
+      if (tool.type === WorkerType.CONNECTOR && this.connectorRegistry.requiresConfig(tool.name)) {
         const hasInlineConfig =
           !!input.config && Object.keys(input.config).length > 0;
         if (
@@ -530,6 +530,7 @@ export class ProjectWorkflowsService {
     const tools = await this.toolsService.getToolByNames({
       names: rootToolNames,
       isInstalled: true,
+      workspaceId: workflow.workspace?.id,
     });
     const installed = new Set(tools.map((tool) => tool.name));
     const missing = rootToolNames.find((name) => !installed.has(name));

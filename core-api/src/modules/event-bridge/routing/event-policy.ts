@@ -39,7 +39,6 @@ export const EVENT_POLICY: Record<EventName, EventPolicy> = {
   'workspace.updated': { persist: true, severity: 'normal' },
   'workspace.deleted': { persist: true, severity: 'critical' },
   'workspace.config.updated': { persist: true, severity: 'normal' },
-  'workspace.api_key.rotated': { persist: true, severity: 'critical' },
   'member.invited': { persist: true, severity: 'important' },
   'member.invitation.cancelled': { persist: true, severity: 'normal' },
   'member.removed': { persist: true, severity: 'critical' },
@@ -66,6 +65,8 @@ export const EVENT_POLICY: Record<EventName, EventPolicy> = {
   'proxy.enabled': { persist: true, severity: 'important' },
   'proxy.disabled': { persist: true, severity: 'normal' },
   'proxy.deleted': { persist: true, severity: 'important' },
+  // Imported proxies are created disabled, like proxy.created
+  'proxy.imported': { persist: true, severity: 'normal' },
   'vulnerability.status.updated': { persist: true, severity: 'normal' },
   'vulnerability.bulk_updated': { persist: true, severity: 'normal' },
   'vulnerability.review.approved': { persist: true, severity: 'normal' },
@@ -83,7 +84,11 @@ export const EVENT_POLICY: Record<EventName, EventPolicy> = {
   'integration.disconnected': { persist: true, severity: 'normal' },
   'integration.settings.updated': { persist: true, severity: 'normal' },
   'api_key.created': { persist: true, severity: 'important' },
-  'api_key.revoked': { persist: true, severity: 'important' },
+  'api_key.updated': { persist: true, severity: 'important' },
+  'api_key.disabled': { persist: true, severity: 'important' },
+  'api_key.enabled': { persist: true, severity: 'important' },
+  'api_key.deleted': { persist: true, severity: 'important' },
+  'api_key.auth_failed': { persist: true, severity: 'important' },
   'audit.exported': { persist: true, severity: 'important' },
   'artifact.created': { persist: true, severity: 'normal' },
   'artifact.downloaded': { persist: true, severity: 'normal' },
@@ -111,6 +116,7 @@ export const EVENT_POLICY: Record<EventName, EventPolicy> = {
   'vulnerability.resurfaced': { persist: false, severity: 'important' },
   'vulnerability.fixed': { persist: false, severity: 'normal' },
   'vulnerability.proposed': { persist: false, severity: 'normal' },
+  'vulnerability.created': { persist: true, severity: 'normal' },
   'vulnerability.comment.created': { persist: false, severity: 'normal' },
   'vulnerability.analysis.started': { persist: false, severity: 'normal' },
   'vulnerability.analysis.completed': { persist: false, severity: 'normal' },
@@ -178,6 +184,9 @@ export const EVENT_POLICY: Record<EventName, EventPolicy> = {
   // A UI refresh hint for the conversation owner only (`OWNER_ONLY_EVENTS` in
   // the events module); no lane subscribes to the `agent` domain.
   'agent.http_requests.recorded': { persist: false, severity: 'normal' },
+  // Same: pointers for the conversation owner's console, never audited.
+  'agent.exploration.updated': { persist: false, severity: 'normal' },
+  'agent.operator.question': { persist: false, severity: 'normal' },
 };
 
 /** Audit sink filter: does this event belong in `audit_events`? */

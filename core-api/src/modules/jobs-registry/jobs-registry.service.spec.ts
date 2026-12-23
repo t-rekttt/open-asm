@@ -99,6 +99,7 @@ describe('JobsRegistryService', () => {
   const mockToolsService = {
     getInstalledTools: jest.fn(),
     getToolByNames: jest.fn(),
+    hasConnectorWorker: jest.fn().mockResolvedValue(true),
   };
 
   const mockWorkspacesService = {
@@ -108,6 +109,7 @@ describe('JobsRegistryService', () => {
 
   const mockConnectorRegistryService = {
     getConnector: jest.fn(),
+    requiresConfig: jest.fn().mockReturnValue(false),
     getAllConnectors: jest.fn().mockReturnValue([]),
   };
 
@@ -1006,6 +1008,90 @@ describe('JobsRegistryService', () => {
 
   // ── SCREENSHOT live asset-service filter ─────────────────────────────
 
+  describe('getRunJob', () => {
+    const workspaceId = 'workspace-uuid';
+    const runId = 'run-uuid';
+    const jobId = 'job-uuid';
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      mockJobRepository.getOne = jest.fn().mockResolvedValue(null);
+    });
+
+    it('scopes the lookup to the job, its run and the workspace with bound params', async () => {
+      mockJobRepository.getOne.mockResolvedValue({ id: jobId, config: null });
+
+      await service.getRunJob(workspaceId, runId, jobId);
+
+      const wheres = [
+        ...mockJobRepository.where.mock.calls,
+        ...mockJobRepository.andWhere.mock.calls,
+      ];
+      expect(wheres).toContainEqual(['job.id = :jobId', { jobId }]);
+      expect(wheres).toContainEqual([
+        'job.jobHistoryId = :jobHistoryId',
+        { jobHistoryId: runId },
+      ]);
+      expect(wheres).toContainEqual([
+        'target.workspaceId = :workspaceId',
+        { workspaceId },
+      ]);
+    });
+
+    it('selects the columns of the detail view, error logs included, and no result or input payload', async () => {
+      mockJobRepository.getOne.mockResolvedValue({ id: jobId, config: null });
+
+      await service.getRunJob(workspaceId, runId, jobId);
+
+      const selected = [
+        ...mockJobRepository.select.mock.calls,
+        ...mockJobRepository.addSelect.mock.calls,
+      ].flatMap(([columns]) => columns as string[]);
+      expect(selected).toEqual(
+        expect.arrayContaining([
+          'job.id',
+          'job.command',
+          'job.config',
+          'errorLogs.logMessage',
+          'errorLogs.payload',
+          'assetService.value',
+        ]),
+      );
+      // Selecting the entity whole would also ship the tool's raw output.
+      for (const column of ['job.rawResult', 'job.pathResult', 'job.inputs']) {
+        expect(selected).not.toContain(column);
+      }
+      expect(mockJobRepository.leftJoinAndSelect).not.toHaveBeenCalled();
+    });
+
+    it('masks secrets in the config, like the list does', async () => {
+      mockJobRepository.getOne.mockResolvedValue({
+        id: jobId,
+        tool: { name: 'acunetix' },
+        config: { url: 'https://acunetix.local', apiKey: 'super-secret-key' },
+      });
+      mockConnectorRegistryService.getConnector.mockReturnValue({
+        configSchema: {
+          properties: { apiKey: { type: 'string', 'ui:widget': 'password' } },
+        },
+      });
+
+      const job = await service.getRunJob(workspaceId, runId, jobId);
+
+      expect(job.config).toEqual({
+        url: 'https://acunetix.local',
+        apiKey: '****-key',
+      });
+      expect(JSON.stringify(job)).not.toContain('super-secret-key');
+    });
+
+    it('is NotFound for an unknown job or one of another run or workspace', async () => {
+      await expect(
+        service.getRunJob(workspaceId, runId, jobId),
+      ).rejects.toBeInstanceOf(NotFoundError);
+    });
+  });
+
   describe('failUndispatchableJob', () => {
     it('fails the job for good only while it is still in progress and logs why', async () => {
       await service.failUndispatchableJob('job-1', 'Not dispatched: reason');
@@ -1086,6 +1172,7 @@ describe('JobsRegistryService', () => {
           ...partial,
         })),
       insert: jest.fn().mockResolvedValue({ identifiers: [] }),
+      save: jest.fn().mockImplementation((job: unknown) => Promise.resolve(job)),
     };
 
     const apex = { id: 'a-apex', value: 'example.com', isPrimary: true, target: { type: TargetType.DOMAIN } };
@@ -1227,6 +1314,139 @@ describe('JobsRegistryService', () => {
         { apiKey: 'v2:dek:sealed', level: 1 },
         { apiKey: 'v2:dek:sealed', level: 1 },
       ]);
+    });
+
+    describe('connector without a resolved config', () => {
+      const naabu = tool('naabu', [{ name: ToolCategory.PORTS_SCANNER, targetTypes: HOST }]);
+      const optionalOnly = {
+        image: 'ghcr.io/naabu',
+        configSchema: { type: 'object', properties: { topPorts: { type: 'string' } } },
+      };
+
+      beforeEach(() => {
+        mockToolConfigProfilesService.resolveConfigForJob.mockResolvedValue(undefined);
+      });
+
+      it('creates the jobs when the schema has only optional fields and no profile exists', async () => {
+        mockConnectorRegistryService.getConnector.mockReturnValue(optionalOnly);
+        mockConnectorRegistryService.requiresConfig.mockReturnValue(false);
+
+        const jobs = await run({ tool: naabu });
+
+        expect(mockConnectorRegistryService.requiresConfig).toHaveBeenCalledWith('naabu');
+        expect(jobs.length).toBeGreaterThan(0);
+        expect(mockJobRepo.insert).toHaveBeenCalled();
+      });
+
+      it('fails fast when the schema has required fields and no profile exists', async () => {
+        mockConnectorRegistryService.getConnector.mockReturnValue({
+          ...optionalOnly,
+          configSchema: { type: 'object', required: ['apiKey'] },
+        });
+        mockConnectorRegistryService.requiresConfig.mockReturnValue(true);
+
+        await expect(run({ tool: naabu })).rejects.toThrow(
+          'missing/default profile for connector "naabu"',
+        );
+        expect(mockJobRepo.insert).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('connector with no node-mode worker in the workspace', () => {
+      const NO_NODE_WORKER =
+        'No node-mode worker is connected to this workspace. Connectors, including subfinder, httpx, naabu and screenshot, need a worker started with --mode node and access to Docker.';
+      const naabu = tool('naabu', [{ name: ToolCategory.PORTS_SCANNER, targetTypes: HOST }]);
+
+      beforeEach(() => {
+        mockConnectorRegistryService.getConnector.mockReturnValue({ image: 'ghcr.io/naabu' });
+        mockToolConfigProfilesService.resolveConfigForJob.mockResolvedValue(undefined);
+        mockConnectorRegistryService.requiresConfig.mockReturnValue(false);
+        mockToolsService.hasConnectorWorker.mockResolvedValue(false);
+      });
+
+      afterEach(() => mockToolsService.hasConnectorWorker.mockResolvedValue(true));
+
+      it('fails the step instead of leaving its jobs pending', async () => {
+        await expect(run({ tool: naabu })).rejects.toThrow(NO_NODE_WORKER);
+
+        expect(mockToolsService.hasConnectorWorker).toHaveBeenCalledWith('ws-1', { structuredData: false });
+        expect(mockJobRepo.insert).not.toHaveBeenCalled();
+        expect(mockJobRepo.save).toHaveBeenCalledWith(
+          expect.objectContaining({ status: JobStatus.FAILED, tool: naabu }),
+        );
+        expect(mockJobErrorLogRepository.save).toHaveBeenCalledWith(
+          expect.objectContaining({ logMessage: NO_NODE_WORKER }),
+        );
+      });
+
+      // The workflow runner marks a step that creates no job as skipped
+      // (`no-inputs`); a missing worker must not turn that into a failure.
+      it('returns no job, without failing, when nothing in scope fits', async () => {
+        load.mockResolvedValue({ scope: { assets: [] }, assets: new Map(), services: new Map() });
+
+        await expect(run({ tool: naabu })).resolves.toEqual([]);
+
+        expect(mockJobRepo.save).not.toHaveBeenCalled();
+        expect(mockJobErrorLogRepository.save).not.toHaveBeenCalled();
+      });
+
+      it('records the failed job on the run it created, not a second one', async () => {
+        await expect(run({ tool: naabu })).rejects.toThrow(NO_NODE_WORKER);
+
+        expect(mockJobHistoryRepository.save).toHaveBeenCalledTimes(1);
+        expect(mockJobRepo.save).toHaveBeenCalledWith(
+          expect.objectContaining({ status: JobStatus.FAILED, jobHistory: { id: 'jh-1' } }),
+        );
+      });
+
+      it('asks for a structured-data capable worker for a subdomains step', async () => {
+        const subfinder = tool('subfinder', [{ name: ToolCategory.SUBDOMAINS, targetTypes: [TargetType.DOMAIN] }]);
+        mockConnectorRegistryService.getConnector.mockReturnValue({ image: 'ghcr.io/subfinder' });
+        mockToolsService.hasConnectorWorker.mockImplementation(
+          (_ws: string, opts?: { structuredData?: boolean }) => Promise.resolve(!opts?.structuredData),
+        );
+
+        await expect(run({ tool: subfinder })).rejects.toThrow(
+          'No connected node-mode worker in this workspace can run subdomains or http_probe connectors. Upgrade the worker.',
+        );
+        expect(mockToolsService.hasConnectorWorker).toHaveBeenCalledWith('ws-1', { structuredData: true });
+        expect(mockJobRepo.insert).not.toHaveBeenCalled();
+      });
+
+      it('asks for a worker that reads finding data for a screenshot step', async () => {
+        const screenshot = tool('screenshot', [{ name: ToolCategory.SCREENSHOT, targetTypes: HOST }]);
+        mockConnectorRegistryService.getConnector.mockReturnValue({ image: 'ghcr.io/obscura' });
+        mockToolsService.hasConnectorWorker.mockImplementation(
+          (_ws: string, opts?: { singleDataFromFindings?: boolean }) =>
+            Promise.resolve(!opts?.singleDataFromFindings),
+        );
+
+        await expect(run({ tool: screenshot })).rejects.toThrow(
+          'No connected node-mode worker in this workspace can run screenshot connectors. Upgrade the worker.',
+        );
+        expect(mockToolsService.hasConnectorWorker).toHaveBeenCalledWith('ws-1', {
+          singleDataFromFindings: true,
+        });
+        expect(mockJobRepo.insert).not.toHaveBeenCalled();
+      });
+
+      it('does not ask for the capability for other categories', async () => {
+        mockToolsService.hasConnectorWorker.mockResolvedValue(true);
+
+        await run({ tool: naabu });
+
+        expect(mockToolsService.hasConnectorWorker).toHaveBeenCalledWith('ws-1', { structuredData: false });
+        expect(mockToolsService.hasConnectorWorker).toHaveBeenCalledTimes(1);
+      });
+
+      it('still creates built-in jobs', async () => {
+        mockConnectorRegistryService.getConnector.mockReturnValue(null);
+
+        const jobs = await run({ tool: httpx });
+
+        expect(jobs).toHaveLength(1);
+        expect(mockToolsService.hasConnectorWorker).not.toHaveBeenCalled();
+      });
     });
 
     it('binds a built-in command to the service, with no stored inputs', async () => {

@@ -1,8 +1,11 @@
+import { InvalidInputError } from '@/common/errors/domain.errors';
 import type { DataSource, Repository } from 'typeorm';
 import type { GeoIpService } from '@/services/geo-ip/geo-ip.service';
 import type { StorageService } from '../storage/storage.service';
-import type { TechnologyForwarderService } from '../technology/technology-forwarder.service';
+import type { TechnologyService } from '../technology/technology.service';
 import { AssetQueryService } from './asset-query.service';
+import { loadDnsKnowledge } from './dns/dns-knowledge';
+import type * as DnsKnowledgeModule from './dns/dns-knowledge';
 import type { GetAssetsQueryDto } from './dto/assets.dto';
 import { freshRunSql } from './fresh-runs';
 import type { AssetService } from './entities/asset-services.entity';
@@ -11,11 +14,28 @@ import type { HttpResponseTechnology } from './entities/http-response-technology
 import type { IpObservation } from './entities/ip-observation.entity';
 import type { TlsCertificate } from './entities/tls-certificate.entity';
 
+// The runner every query of a wrapped method must be attached to.
+const mockRunner = { query: jest.fn() };
+const mockWithStatementTimeout = jest.fn((_dataSource: unknown, run: (runner: unknown) => unknown) => run(mockRunner));
+jest.mock('@/common/utils/statement-timeout', () => ({
+  // The real wrapper needs a connection; its own spec and the e2e cover it.
+  withStatementTimeout: (dataSource: unknown, run: (runner: unknown) => unknown) =>
+    mockWithStatementTimeout(dataSource, run),
+}));
+
+// Passes through to the real loader; one test makes it fail.
+jest.mock('./dns/dns-knowledge', () => {
+  const actual: typeof DnsKnowledgeModule = jest.requireActual(
+    './dns/dns-knowledge',
+  );
+  return { ...actual, loadDnsKnowledge: jest.fn(actual.loadDnsKnowledge) };
+});
+
 describe('AssetQueryService', () => {
   let service: AssetQueryService;
   let mockAssetServiceRepository: Partial<Repository<AssetService>>;
   let mockAssetRepository: Partial<Repository<Asset>>;
-  let mockTechnologyForwarderService: Partial<TechnologyForwarderService>;
+  let mockTechnologyService: Partial<TechnologyService>;
   let mockGeoIpService: Partial<GeoIpService>;
   let mockStorageService: Partial<StorageService>;
   let mockDataSource: Partial<DataSource>;
@@ -38,6 +58,7 @@ describe('AssetQueryService', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
+      setQueryRunner: jest.fn().mockReturnThis(),
       getOne: jest.fn(),
       getOneOrFail: jest.fn(),
       getMany: jest.fn(),
@@ -50,7 +71,7 @@ describe('AssetQueryService', () => {
       createQueryBuilder: jest.fn().mockReturnThis(),
     };
 
-    mockTechnologyForwarderService = {
+    mockTechnologyService = {
       enrichTechnologies: jest.fn(),
     };
 
@@ -83,6 +104,7 @@ describe('AssetQueryService', () => {
 
     mockDataSource = {
       createQueryBuilder: jest.fn().mockReturnThis(),
+      setQueryRunner: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
       from: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
@@ -102,7 +124,7 @@ describe('AssetQueryService', () => {
       mockHttpResponseTechnologyRepository as Repository<HttpResponseTechnology>,
       mockIpObservationRepository as Repository<IpObservation>,
       mockDataSource as DataSource,
-      mockTechnologyForwarderService as TechnologyForwarderService,
+      mockTechnologyService as TechnologyService,
       mockGeoIpService as GeoIpService,
       mockStorageService as StorageService,
     );
@@ -202,7 +224,7 @@ describe('AssetQueryService', () => {
         { httpResponseId: 'hr-2', name: 'Nginx', version: '1.25' },
       ]);
       (mockTlsCertificateRepository.find as jest.Mock).mockResolvedValue([]);
-      (mockTechnologyForwarderService.enrichTechnologies as jest.Mock).mockResolvedValue([
+      (mockTechnologyService.enrichTechnologies as jest.Mock).mockResolvedValue([
         { name: 'Nginx', description: 'web server', iconUrl: 'i', categoryNames: [] },
       ]);
 
@@ -215,8 +237,8 @@ describe('AssetQueryService', () => {
       expect(mockHttpResponseTechnologyRepository.find).toHaveBeenCalledTimes(1);
       expect(mockTlsCertificateRepository.find).toHaveBeenCalledTimes(1);
       // Distinct tech strings are enriched once for the whole page.
-      expect(mockTechnologyForwarderService.enrichTechnologies).toHaveBeenCalledTimes(1);
-      expect(mockTechnologyForwarderService.enrichTechnologies).toHaveBeenCalledWith([
+      expect(mockTechnologyService.enrichTechnologies).toHaveBeenCalledTimes(1);
+      expect(mockTechnologyService.enrichTechnologies).toHaveBeenCalledWith([
         'Nginx:1.25',
       ]);
       expect(res.data.map((row) => row.ipAddresses)).toEqual([
@@ -226,6 +248,51 @@ describe('AssetQueryService', () => {
       ]);
       expect(res.data[1].httpResponses?.techList?.[0]?.name).toBe('Nginx');
       expect(res.data[2].httpResponses?.tech).toEqual([]);
+    });
+
+    it('keeps the detected version of each technology in techList', async () => {
+      (mockAssetServiceRepository as any).getManyAndCount = jest
+        .fn()
+        .mockResolvedValue([
+          [
+            {
+              id: 'svc-1',
+              value: 's1.example.com',
+              asset: { id: 'asset-1', targetId: 't' },
+              httpResponses: [{ id: 'hr-1' }],
+            },
+          ],
+          1,
+        ]);
+      (mockIpObservationRepository.find as jest.Mock).mockResolvedValue([]);
+      (mockHttpResponseTechnologyRepository.find as jest.Mock).mockResolvedValue([
+        { httpResponseId: 'hr-1', name: 'Nginx', version: '1.14.1' },
+        { httpResponseId: 'hr-1', name: 'Nginx', version: null },
+        // Only the first colon separates the name from the version.
+        { httpResponseId: 'hr-1', name: 'Acme', version: '2:3.1' },
+      ]);
+      (mockTlsCertificateRepository.find as jest.Mock).mockResolvedValue([]);
+      (mockTechnologyService.enrichTechnologies as jest.Mock).mockResolvedValue([
+        { name: 'Nginx' },
+        { name: 'Nginx' },
+        { name: 'Acme' },
+      ]);
+
+      const res = await service.getManyAsssetServices(
+        { page: 1, limit: 10, sortBy: 'createdAt', sortOrder: 'DESC' } as any,
+        'workspace-uuid',
+      );
+
+      expect(
+        res.data[0].httpResponses?.techList?.map(({ name, version }) => [
+          name,
+          version,
+        ]),
+      ).toEqual([
+        ['Nginx', '1.14.1'],
+        ['Nginx', undefined],
+        ['Acme', '2:3.1'],
+      ]);
     });
 
     it('emits a signed absolute screenshot URL per item via signStoragePaths batch', async () => {
@@ -432,7 +499,7 @@ describe('AssetQueryService', () => {
       (mockIpObservationRepository.find as jest.Mock).mockResolvedValue([]);
       (mockHttpResponseTechnologyRepository.find as jest.Mock).mockResolvedValue([]);
       (mockTlsCertificateRepository.find as jest.Mock).mockResolvedValue([]);
-      (mockTechnologyForwarderService.enrichTechnologies as jest.Mock).mockResolvedValue([]);
+      (mockTechnologyService.enrichTechnologies as jest.Mock).mockResolvedValue([]);
     });
 
     it('emits a signed absolute screenshot URL via signStoragePaths batch', async () => {
@@ -476,6 +543,179 @@ describe('AssetQueryService', () => {
     });
   });
 
+  describe('getAssetById DNS record groups', () => {
+    const svcRow = (dnsRecords: object | undefined) => ({
+      id: 'svc-1',
+      value: 'https',
+      port: 443,
+      screenshotPath: null,
+      createdAt: new Date(),
+      asset: { id: 'asset-1', targetId: 'target-1', dnsRecords },
+      httpResponses: [],
+    });
+    const getGeoIp = () => (mockGeoIpService as any).getGeoIp as jest.Mock;
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      (mockAssetServiceRepository as any).andWhere = jest.fn().mockReturnThis();
+      (mockAssetServiceRepository as any).getOneOrFail = jest.fn();
+      (mockDataSource as any).getRawMany = jest.fn().mockResolvedValue([]);
+      (mockIpObservationRepository.find as jest.Mock).mockResolvedValue([]);
+      (mockHttpResponseTechnologyRepository.find as jest.Mock).mockResolvedValue([]);
+      (mockTlsCertificateRepository.find as jest.Mock).mockResolvedValue([]);
+      (mockTechnologyService.enrichTechnologies as jest.Mock).mockResolvedValue([]);
+      (mockGeoIpService as any).getGeoIp = jest.fn().mockResolvedValue([]);
+    });
+
+    it('returns ordered, annotated groups with geo for A/AAAA values in one lookup', async () => {
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(
+        svcRow({
+          TXT: ['v=spf1 -all'],
+          NS: ['lars.ns.cloudflare.com'],
+          AAAA: ['2606:4700::1'],
+          A: ['104.21.3.251'],
+        }),
+      );
+      getGeoIp().mockResolvedValue([
+        { query: '104.21.3.251', org: 'Cloudflare, Inc.', as: 'AS13335 Cloudflare, Inc.', city: 'Toronto', countryCode: 'CA' },
+      ]);
+
+      const result = await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(getGeoIp()).toHaveBeenCalledTimes(1);
+      expect(getGeoIp()).toHaveBeenCalledWith(['104.21.3.251', '2606:4700::1']);
+      expect(result.dnsRecordGroups?.map((g) => g.type)).toEqual(['A', 'AAAA', 'NS', 'TXT']);
+      expect(result.dnsRecordGroups?.[0].records[0]).toEqual({
+        value: '104.21.3.251',
+        annotation: { kind: 'geo', name: 'Cloudflare, Inc.', asn: 'AS13335', city: 'Toronto', countryCode: 'CA' },
+      });
+      expect(result.dnsRecordGroups?.[2].records[0].annotation).toEqual({ kind: 'provider', name: 'Cloudflare' });
+      expect(result.dnsRecordGroups?.[3].records[0].annotation).toEqual({ kind: 'spf', mode: 'strict' });
+    });
+
+    it('skips the geo lookup when the asset has no address records', async () => {
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(
+        svcRow({ NS: ['ns1.example.com'] }),
+      );
+
+      const result = await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(getGeoIp()).not.toHaveBeenCalled();
+      expect(result.dnsRecordGroups).toHaveLength(1);
+    });
+
+    it('still returns the groups, without geo, when the geo service fails', async () => {
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(
+        svcRow({ A: ['1.1.1.1'], NS: ['x.domaincontrol.com'] }),
+      );
+      getGeoIp().mockRejectedValue(new Error('geo down'));
+
+      const result = await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(result.dnsRecordGroups?.[0].records[0]).toEqual({ value: '1.1.1.1' });
+      expect(result.dnsRecordGroups?.[1].records[0].annotation).toEqual({ kind: 'provider', name: 'GoDaddy' });
+    });
+
+    it('annotates the Network IPs from the same single geo lookup, covering IPs outside DNS', async () => {
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(
+        svcRow({ A: ['104.21.3.251'] }),
+      );
+      (mockIpObservationRepository.find as jest.Mock).mockResolvedValue([
+        { assetId: 'asset-1', ip: '104.21.3.251', source: 'dns_a' },
+        { assetId: 'asset-1', ip: '9.9.9.9', source: 'httpx_a' },
+      ]);
+      getGeoIp().mockResolvedValue([
+        { query: '104.21.3.251', org: 'Cloudflare, Inc.', as: 'AS13335 X', city: 'Toronto', countryCode: 'CA' },
+        { query: '9.9.9.9', org: 'Quad9', as: 'AS19281 Quad9', city: 'Berkeley', countryCode: 'US' },
+      ]);
+
+      const result = await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(getGeoIp()).toHaveBeenCalledTimes(1);
+      expect(result.ipAddressDetails).toEqual([
+        { value: '104.21.3.251', annotation: { kind: 'geo', name: 'Cloudflare, Inc.', asn: 'AS13335', city: 'Toronto', countryCode: 'CA' } },
+        { value: '9.9.9.9', annotation: { kind: 'geo', name: 'Quad9', asn: 'AS19281', city: 'Berkeley', countryCode: 'US' } },
+      ]);
+    });
+
+    it('returns the Network IPs unannotated when the geo service fails', async () => {
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(svcRow({}));
+      (mockIpObservationRepository.find as jest.Mock).mockResolvedValue([
+        { assetId: 'asset-1', ip: '9.9.9.9', source: 'httpx_a' },
+      ]);
+      getGeoIp().mockRejectedValue(new Error('geo down'));
+
+      const result = await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(result.ipAddressDetails).toEqual([{ value: '9.9.9.9' }]);
+    });
+
+    it('only sends well-formed IP addresses to the geo service', async () => {
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(
+        svcRow({ A: ['../../x?a=', '1.1.1.1#', 'a,b', '1.1.1.1', '2606:4700::1'] }),
+      );
+
+      await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(getGeoIp()).toHaveBeenCalledWith(['1.1.1.1', '2606:4700::1']);
+    });
+
+    it('keeps the valid geo entries when one entry has no query', async () => {
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(
+        svcRow({ A: ['1.1.1.1', '2.2.2.2'] }),
+      );
+      getGeoIp().mockResolvedValue([
+        { status: 'fail' },
+        { query: '2.2.2.2', org: 'Quad' },
+      ]);
+
+      const result = await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(result.dnsRecordGroups?.[0].records[0]).toEqual({ value: '1.1.1.1' });
+      expect(result.dnsRecordGroups?.[0].records[1].annotation).toMatchObject({ kind: 'geo', name: 'Quad' });
+    });
+
+    it('still returns plain groups when the DNS knowledge base cannot be loaded', async () => {
+      (loadDnsKnowledge as jest.Mock).mockImplementationOnce(() => {
+        throw new Error('ENOENT');
+      });
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(
+        svcRow({ NS: ['ns1.example.com'], A: ['1.1.1.1'] }),
+      );
+
+      const result = await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(result.dnsRecordGroups?.map((g) => g.type)).toEqual(['A', 'NS']);
+      expect(result.dnsRecordGroups?.[1].records[0]).toEqual({ value: 'ns1.example.com' });
+    });
+
+    it('does not wait on a hanging geo service: values stay plain after the timeout', async () => {
+      jest.useFakeTimers();
+      try {
+        (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(
+          svcRow({ A: ['1.1.1.1'] }),
+        );
+        getGeoIp().mockReturnValue(new Promise(() => undefined));
+
+        const pending = service.getAssetById('svc-1', 'workspace-uuid');
+        await jest.advanceTimersByTimeAsync(10_000);
+        const result = await pending;
+
+        expect(result.dnsRecordGroups?.[0].records[0]).toEqual({ value: '1.1.1.1' });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('returns an empty list when the asset has no DNS records', async () => {
+      (mockAssetServiceRepository as any).getOneOrFail.mockResolvedValue(svcRow(undefined));
+
+      const result = await service.getAssetById('svc-1', 'workspace-uuid');
+
+      expect(result.dnsRecordGroups).toEqual([]);
+    });
+  });
+
   describe('getPortAssets', () => {
     beforeEach(() => {
       jest.clearAllMocks();
@@ -507,9 +747,7 @@ describe('AssetQueryService', () => {
           { port: 443, jobHistoryId: null, targetId: 't-1', count: '3' },
           { port: 22, jobHistoryId: 'run-1', targetId: 't-1', count: '1' },
         ]);
-      (mockDataSource as any).query = jest
-        .fn()
-        .mockResolvedValue([{ jobHistoryId: 'run-2', targetId: 't-1' }]);
+      mockRunner.query.mockResolvedValue([{ jobHistoryId: 'run-2', targetId: 't-1' }]);
 
       const result = await service.getPortAssets(
         { page: 1, limit: 10, sortBy: 'assetCount', sortOrder: 'DESC' } as any,
@@ -587,6 +825,253 @@ describe('AssetQueryService', () => {
     });
   });
 
+  describe('getIpAssets', () => {
+    let repo: any;
+    let ds: any;
+    const baseQuery = (extra: object = {}): GetAssetsQueryDto =>
+      ({ page: 1, limit: 10, sortBy: 'assetCount', sortOrder: 'DESC', ...extra }) as GetAssetsQueryDto;
+    const countryFilter = (op: string, value: string | string[]) => ({
+      logic: 'and',
+      items: [{ field: 'country', op, value }],
+    });
+    const fromSqls = (): string[] =>
+      (ds.from as jest.Mock).mock.calls.map(([sql]: [string]) => String(sql));
+    const paramsSet = (): Record<string, unknown>[] =>
+      (ds.setParameters as jest.Mock).mock.calls.map(
+        ([p]: [Record<string, unknown>]) => p,
+      );
+    const geoRow = (extra: object = {}) => ({
+      ip: '1.1.1.1',
+      assetCount: '2',
+      geoStatus: 'RESOLVED',
+      geoCountryCode: 'AU',
+      geoCountryName: 'Australia',
+      geoContinentCode: 'OC',
+      geoRegionName: 'Queensland',
+      geoCity: 'Brisbane',
+      geoAsn: '13335',
+      geoAsOrg: 'Cloudflare, Inc.',
+      geoIsp: 'Cloudflare',
+      geoUpdatedAt: new Date('2026-12-01T10:00:00.000Z'),
+      ...extra,
+    });
+    const nullGeo = {
+      geoStatus: null,
+      geoCountryCode: null,
+      geoCountryName: null,
+      geoContinentCode: null,
+      geoRegionName: null,
+      geoCity: null,
+      geoAsn: null,
+      geoAsOrg: null,
+      geoIsp: null,
+      geoUpdatedAt: null,
+    };
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      repo = mockAssetServiceRepository as any;
+      ds = mockDataSource as any;
+      for (const fn of ['select', 'addSelect', 'innerJoin', 'andWhere', 'groupBy', 'addGroupBy']) {
+        repo[fn] = jest.fn().mockReturnThis();
+      }
+      repo.getQuery = jest.fn().mockReturnValue('SELECT 1');
+      repo.getParameters = jest.fn().mockReturnValue({});
+      for (const fn of ['select', 'from', 'setParameters', 'orderBy', 'addOrderBy', 'limit', 'offset']) {
+        ds[fn] = jest.fn().mockReturnThis();
+      }
+      ds.getRawOne = jest.fn().mockResolvedValue({ count: '0' });
+      ds.getRawMany = jest.fn().mockResolvedValue([]);
+      (mockGeoIpService as any).getGeoIp = jest.fn().mockResolvedValue([]);
+    });
+
+    it('reads geo from ip_geolocations and never calls the geo service', async () => {
+      ds.getRawMany.mockResolvedValue([geoRow()]);
+
+      const result = await service.getIpAssets(baseQuery(), 'workspace-uuid');
+
+      expect((mockGeoIpService as any).getGeoIp).not.toHaveBeenCalled();
+      expect(fromSqls().some((sql) => /LEFT JOIN ip_geolocations g ON g\.ip = p\.ip::inet/.test(sql))).toBe(true);
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].ip).toBe('1.1.1.1');
+      expect(result.data[0].assetCount).toBe(2);
+      expect(result.data[0].geoUpdatedAt).toBe('2026-12-01T10:00:00.000Z');
+      expect(result.data[0].geoIp).toMatchObject({
+        query: '1.1.1.1',
+        status: 'success',
+        country: 'Australia',
+        countryCode: 'AU',
+        continentCode: 'OC',
+        regionName: 'Queensland',
+        city: 'Brisbane',
+        isp: 'Cloudflare',
+        org: 'Cloudflare, Inc.',
+        as: 'AS13335 Cloudflare, Inc.',
+        asname: 'Cloudflare, Inc.',
+      });
+    });
+
+    it('fills the fields the table does not store with empty values', async () => {
+      ds.getRawMany.mockResolvedValue([geoRow({ geoRegionName: null, geoCity: null, geoIsp: null, geoAsn: null, geoAsOrg: null })]);
+
+      const { data } = await service.getIpAssets(baseQuery(), 'workspace-uuid');
+
+      expect(data[0].geoIp).toMatchObject({
+        region: '',
+        regionName: '',
+        city: '',
+        district: '',
+        zip: '',
+        timezone: '',
+        currency: '',
+        isp: '',
+        org: '',
+        as: '',
+        asname: '',
+      });
+    });
+
+    it('returns geoIp null for an IP without a geolocation row', async () => {
+      ds.getRawMany.mockResolvedValue([{ ip: '9.9.9.9', assetCount: '1', ...nullGeo }]);
+
+      const { data } = await service.getIpAssets(baseQuery(), 'workspace-uuid');
+
+      expect(data[0].geoIp).toBeNull();
+      expect(data[0].geoUpdatedAt).toBeNull();
+    });
+
+    it.each(['PENDING', 'NOT_FOUND', 'NON_PUBLIC'])(
+      'returns geoIp null for a %s row but still reports when it was looked up',
+      async (status) => {
+        ds.getRawMany.mockResolvedValue([
+          { ...geoRow(), ...nullGeo, geoStatus: status, geoUpdatedAt: status === 'PENDING' ? null : new Date('2026-12-02T00:00:00.000Z') },
+        ]);
+
+        const { data } = await service.getIpAssets(baseQuery(), 'workspace-uuid');
+
+        expect(data[0].geoIp).toBeNull();
+        expect(data[0].geoUpdatedAt).toBe(status === 'PENDING' ? null : '2026-12-02T00:00:00.000Z');
+      },
+    );
+
+    it('keeps a resolved row without a country code (shown as unknown)', async () => {
+      ds.getRawMany.mockResolvedValue([geoRow({ geoCountryCode: null, geoCountryName: null })]);
+
+      const { data } = await service.getIpAssets(baseQuery(), 'workspace-uuid');
+
+      expect(data[0].geoIp).toMatchObject({ country: '', countryCode: '' });
+    });
+
+    it('adds no row-level country restriction without a country filter', async () => {
+      await service.getIpAssets(baseQuery(), 'workspace-uuid');
+
+      expect(fromSqls().every((sql) => !sql.includes('ipCountry'))).toBe(true);
+      expect(paramsSet().every((p: Record<string, unknown>) => !('ipCountry0' in p))).toBe(true);
+    });
+
+    it('restricts the IP rows of both the COUNT and the page to the filtered countries', async () => {
+      await service.getIpAssets(
+        baseQuery({ filter: countryFilter('in', ['VN', 'US']) }),
+        'workspace-uuid',
+      );
+
+      const sqls = fromSqls();
+      expect(sqls).toHaveLength(2);
+      for (const sql of sqls) {
+        expect(sql).toContain('INNER JOIN ip_geolocations gf ON gf.ip = io."ip"');
+        expect(sql).toContain('gf."countryCode" = ANY(CAST(:ipCountry0 AS text[]))');
+        // Only a resolved location counts, as in the dashboard and the country filter
+        expect(sql).toContain(`gf.status = 'RESOLVED'`);
+        expect(sql).not.toContain("'VN'");
+      }
+      for (const p of paramsSet()) {
+        expect(p.ipCountry0).toEqual(['VN', 'US']);
+      }
+    });
+
+    it('applies the row restriction for an eq condition next to other conditions', async () => {
+      await service.getIpAssets(
+        baseQuery({
+          filter: {
+            logic: 'and',
+            items: [
+              { field: 'host', op: 'contains', value: 'api' },
+              { field: 'country', op: 'eq', value: 'DE' },
+            ],
+          },
+        }),
+        'workspace-uuid',
+      );
+
+      for (const p of paramsSet()) expect(p.ipCountry0).toEqual(['DE']);
+    });
+
+    it('ANDs several country conditions at row level, one parameter each', async () => {
+      await service.getIpAssets(
+        baseQuery({
+          filter: {
+            logic: 'and',
+            items: [
+              { field: 'country', op: 'eq', value: 'US' },
+              { field: 'country', op: 'in', value: ['US', 'DE'] },
+            ],
+          },
+        }),
+        'workspace-uuid',
+      );
+
+      for (const sql of fromSqls()) {
+        expect(sql).toContain('ANY(CAST(:ipCountry0 AS text[]))');
+        expect(sql).toContain('ANY(CAST(:ipCountry1 AS text[]))');
+      }
+      for (const p of paramsSet()) {
+        expect(p.ipCountry0).toEqual(['US']);
+        expect(p.ipCountry1).toEqual(['US', 'DE']);
+      }
+    });
+
+    it.each([
+      ['neq', 'VN'],
+      ['notIn', ['VN']],
+    ])('keeps %s at asset level only', async (op, value) => {
+      await service.getIpAssets(
+        baseQuery({ filter: countryFilter(op, value) }),
+        'workspace-uuid',
+      );
+
+      expect(fromSqls().every((sql) => !sql.includes('ipCountry'))).toBe(true);
+    });
+
+    it('keeps the IP search value bound as a parameter next to the country restriction', async () => {
+      await service.getIpAssets(
+        baseQuery({ value: '1.1', filter: countryFilter('eq', 'AU') }),
+        'workspace-uuid',
+      );
+
+      for (const p of paramsSet()) {
+        expect(p.ipValue).toBe('%1.1%');
+        expect(p.ipCountry0).toEqual(['AU']);
+      }
+    });
+
+    it('escapes LIKE wildcards in the IP search like the other tabs do', async () => {
+      await service.getIpAssets(baseQuery({ value: '1_1%' }), 'workspace-uuid');
+
+      for (const p of paramsSet()) expect(p.ipValue).toBe('%1\\_1\\%%');
+    });
+
+    it('returns the COUNT of grouped IPs as the total, as a number (pg answers COUNT as text)', async () => {
+      ds.getRawOne.mockResolvedValue({ count: '7' });
+
+      const result = await service.getIpAssets(baseQuery({ limit: 5 }), 'workspace-uuid');
+
+      expect(typeof result.total).toBe('number');
+      expect(result.total).toBe(7);
+      expect(result.pageCount).toBe(2);
+      expect(result.hasNextPage).toBe(true);
+    });
+  });
+
   describe('getHostAssets', () => {
     // The Hosts tab is rooted at `assets`, so it builds on the asset repository.
     let hostQuery: Record<string, jest.Mock>;
@@ -596,6 +1081,7 @@ describe('AssetQueryService', () => {
       hostQuery = {};
       for (const method of [
         'createQueryBuilder',
+        'setQueryRunner',
         'leftJoin',
         'where',
         'andWhere',
@@ -827,9 +1313,7 @@ describe('AssetQueryService', () => {
           { url: 'https://a.com/admin', jobHistoryId: 'run-2', targetId: 't-1' },
           { url: 'https://a.com/old', jobHistoryId: 'run-1', targetId: 't-1' },
         ]);
-      (mockDataSource as any).query = jest
-        .fn()
-        .mockResolvedValue([{ jobHistoryId: 'run-2', targetId: 't-1' }]);
+      mockRunner.query.mockResolvedValue([{ jobHistoryId: 'run-2', targetId: 't-1' }]);
 
       const result = await service.getUrlAssets(
         { page: 1, limit: 10, sortBy: 'url', sortOrder: 'ASC' } as any,
@@ -1029,6 +1513,57 @@ describe('AssetQueryService', () => {
 
   });
 
+  describe('facet value search is a literal substring match', () => {
+    const RAW = '50%_off\\x';
+    const ESCAPED = '%50\\%\\_off\\\\x%';
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      const repo = mockAssetServiceRepository as any;
+      for (const fn of ['groupBy', 'addGroupBy', 'addSelect', 'orderBy', 'addOrderBy', 'limit', 'offset']) {
+        repo[fn] = jest.fn().mockReturnThis();
+      }
+      repo.getQuery = jest.fn().mockReturnValue('SELECT 1');
+      repo.getParameters = jest.fn().mockReturnValue({});
+      repo.getRawMany = jest.fn().mockResolvedValue([]);
+      (mockDataSource as any).setParameters = jest.fn().mockReturnThis();
+      (mockDataSource as any).getRawOne = jest.fn().mockResolvedValue({ count: '0' });
+    });
+
+    it.each([
+      ['getTagAssets', 'ast.tag ILIKE :value'],
+      ['getPortAssets', 'asset_service.port::text ILIKE :value'],
+      ['getStatusCodeAssets', 'hsc."statusCode"::text ILIKE :value'],
+      ['getTechnologyAssets', 'ILIKE :value'],
+    ] as const)('%s escapes %%, _ and \\', async (method, fragment) => {
+      await (service as any)[method](
+        { page: 1, limit: 10, sortBy: 'assetCount', sortOrder: 'DESC', value: RAW },
+        'workspace-uuid',
+      );
+      const call = ((mockAssetServiceRepository as any).andWhere as jest.Mock).mock.calls.find(
+        ([sql]) => String(sql).includes(fragment),
+      );
+      expect(call?.[1]).toEqual({ value: ESCAPED });
+    });
+
+    it('getUrlAssets escapes %, _ and \\ in the bound url pattern', async () => {
+      (mockAssetServiceRepository as any).select = jest.fn().mockReturnThis();
+      (mockDataSource as any).addSelect = jest.fn().mockReturnThis();
+      (mockDataSource as any).orderBy = jest.fn().mockReturnThis();
+      (mockDataSource as any).addOrderBy = jest.fn().mockReturnThis();
+      (mockDataSource as any).limit = jest.fn().mockReturnThis();
+      (mockDataSource as any).offset = jest.fn().mockReturnThis();
+      (mockDataSource as any).getRawMany = jest.fn().mockResolvedValue([]);
+      await service.getUrlAssets(
+        { page: 1, limit: 10, sortBy: 'url', sortOrder: 'ASC', value: RAW } as any,
+        'workspace-uuid',
+      );
+      expect((mockDataSource as any).setParameters).toHaveBeenCalledWith(
+        expect.objectContaining({ urlValue: ESCAPED }),
+      );
+    });
+  });
+
   describe('buildBaseQuery filter tree', () => {
     it('ANDs legacy params and the filter tree after the workspace scope', () => {
       const qb = mockAssetServiceRepository as unknown as {
@@ -1067,6 +1602,118 @@ describe('AssetQueryService', () => {
       ];
       expect(orSql).toMatch(/^\(.* OR .*\)$/); // whole OR wrapped, so it cannot escape the workspace AND
       expect(orParams).toEqual({ af0: ['80'], af1: ['prod'] });
+    });
+  });
+
+  describe('statement timeout: one transaction per tab, the runner on every query', () => {
+    let repo: any;
+    let ds: any;
+    const baseQuery = (): GetAssetsQueryDto =>
+      ({ page: 1, limit: 10, sortBy: 'assetCount', sortOrder: 'DESC' }) as GetAssetsQueryDto;
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      mockRunner.query.mockReset().mockResolvedValue([]);
+      repo = mockAssetServiceRepository as any;
+      ds = mockDataSource as any;
+      for (const fn of [
+        'select', 'addSelect', 'innerJoin', 'andWhere', 'groupBy', 'addGroupBy', 'orderBy', 'addOrderBy', 'limit', 'offset',
+      ]) {
+        repo[fn] = jest.fn().mockReturnThis();
+      }
+      repo.getQuery = jest.fn().mockReturnValue('SELECT 1');
+      repo.getParameters = jest.fn().mockReturnValue({});
+      for (const fn of [
+        'select', 'addSelect', 'from', 'setParameters', 'orderBy', 'addOrderBy', 'limit', 'offset', 'distinct', 'innerJoin',
+      ]) {
+        ds[fn] = jest.fn().mockReturnThis();
+      }
+      ds.query = jest.fn().mockResolvedValue([]);
+      ds.getRawOne = jest.fn().mockResolvedValue({ count: '1' });
+      (mockTechnologyService as any).enrichTechnologies = jest.fn().mockResolvedValue([]);
+    });
+
+    /** Every builder created on the data source was attached to the runner before it ran. */
+    const expectDataSourceBuildersOnRunner = () => {
+      const created = (ds.createQueryBuilder as jest.Mock).mock.calls.length;
+      const attached = (ds.setQueryRunner as jest.Mock).mock.calls;
+      expect(created).toBeGreaterThan(0);
+      expect(attached).toHaveLength(created);
+      for (const [runner] of attached) expect(runner).toBe(mockRunner);
+    };
+    /** Every builder created on the repository (and executed) was attached to the runner. */
+    const expectRepoBuildersOnRunner = () => {
+      const created = (repo.createQueryBuilder as jest.Mock).mock.calls.length;
+      const attached = (repo.setQueryRunner as jest.Mock).mock.calls;
+      expect(created).toBeGreaterThan(0);
+      expect(attached).toHaveLength(created);
+      for (const [runner] of attached) expect(runner).toBe(mockRunner);
+    };
+
+    it('getIpAssets: count and page share one transaction', async () => {
+      ds.getRawMany = jest.fn().mockResolvedValue([]);
+      await service.getIpAssets(baseQuery(), 'workspace-uuid');
+      expect(mockWithStatementTimeout).toHaveBeenCalledTimes(1);
+      expect(mockWithStatementTimeout).toHaveBeenCalledWith(mockDataSource, expect.any(Function));
+      expectDataSourceBuildersOnRunner();
+      expect(ds.getRawOne).toHaveBeenCalledTimes(1);
+      expect(ds.getRawMany).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['getTagAssets'],
+      ['getTechnologyAssets'],
+      ['getStatusCodeAssets'],
+    ] as const)('%s: count and page share one transaction', async (method) => {
+      repo.getRawMany = jest.fn().mockResolvedValue([]);
+      await service[method](baseQuery(), 'workspace-uuid');
+      expect(mockWithStatementTimeout).toHaveBeenCalledTimes(1);
+      expectDataSourceBuildersOnRunner();
+      expectRepoBuildersOnRunner();
+      expect(repo.getRawMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('getPortAssets: count, page, "is new" query and fresh-run lookup share one transaction', async () => {
+      repo.getRawMany = jest
+        .fn()
+        .mockResolvedValueOnce([{ port: 80, assetCount: '1' }])
+        .mockResolvedValueOnce([{ port: 80, jobHistoryId: 'run-1', targetId: 't-1', count: '1' }]);
+      await service.getPortAssets(baseQuery(), 'workspace-uuid');
+      expect(mockWithStatementTimeout).toHaveBeenCalledTimes(1);
+      expectDataSourceBuildersOnRunner();
+      expectRepoBuildersOnRunner();
+      expect(repo.getRawMany).toHaveBeenCalledTimes(2);
+      expect(mockRunner.query).toHaveBeenCalledTimes(1);
+      expect(ds.query).not.toHaveBeenCalled();
+    });
+
+    it('getUrlAssets: count, page, "is new" query and fresh-run lookup share one transaction', async () => {
+      ds.getRawMany = jest
+        .fn()
+        .mockResolvedValueOnce([{ url: 'https://a.test/x', assetCount: '1' }])
+        .mockResolvedValueOnce([{ url: 'https://a.test/x', jobHistoryId: 'run-1', targetId: 't-1' }]);
+      await service.getUrlAssets({ ...baseQuery(), sortBy: 'url' }, 'workspace-uuid');
+      expect(mockWithStatementTimeout).toHaveBeenCalledTimes(1);
+      expectDataSourceBuildersOnRunner();
+      expect(ds.getRawOne).toHaveBeenCalledTimes(1);
+      expect(ds.getRawMany).toHaveBeenCalledTimes(2);
+      expect(mockRunner.query).toHaveBeenCalledTimes(1);
+      expect(ds.query).not.toHaveBeenCalled();
+    });
+
+    it('getUrlAssets: an empty page runs no "is new" query', async () => {
+      ds.getRawMany = jest.fn().mockResolvedValue([]);
+      await service.getUrlAssets({ ...baseQuery(), sortBy: 'url' }, 'workspace-uuid');
+      expect(ds.getRawMany).toHaveBeenCalledTimes(1);
+      expect(mockRunner.query).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'getIpAssets', 'getTagAssets', 'getPortAssets', 'getUrlAssets', 'getTechnologyAssets', 'getStatusCodeAssets',
+    ] as const)('%s: a cancelled query (the 400 of the wrapper) reaches the caller unchanged and shapes nothing', async (method) => {
+      const cancelled = new InvalidInputError('The filter is too expensive to run; narrow it and try again');
+      mockWithStatementTimeout.mockRejectedValueOnce(cancelled);
+      await expect(service[method](baseQuery(), 'workspace-uuid')).rejects.toBe(cancelled);
     });
   });
 });

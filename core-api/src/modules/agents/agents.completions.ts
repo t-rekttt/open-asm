@@ -1,8 +1,9 @@
-import { ActiveRunRegistry } from './active-run.registry';
+import { RunControl, isRunInterrupted } from './run-control/run-control';
 import { LlmConfigResolver } from './llm-config.resolver';
 import { ConversationTitleService } from './conversation-title.service';
 import { ContextCompactionService } from './context-compaction.service';
 import { httpLogChannel } from './http-requests/http-log-session';
+import { explorationChannel, parseStreamPart } from './exploration/exploration-stream';
 import {
   Injectable,
   Logger,
@@ -23,6 +24,7 @@ import { Repository } from 'typeorm';
 
 import { AgentApprovalMode, AgentMode } from '@/modules/agents/enums/agent.enums';
 import { PromptRegistry } from '@/common/utils/prompt-registry.util';
+import { ExplorationTaskFinisher } from './exploration/task-finisher';
 import { RemoteExecuteSubscribeService } from '@/modules/workers/remote-execute-subscribe.service';
 import { WorkersService } from '@/modules/workers/workers.service';
 import { Project } from '@/modules/projects/entities/project.entity';
@@ -51,7 +53,7 @@ import {
 } from './agents.subagents';
 import { AgentsSkillsService } from './agents.skills';
 import type { AgentTodoItem } from './agents.todo';
-import { formatTodosToPrompt } from './agents.todo';
+import { formatTodosToPrompt, TODO_ORDER } from './agents.todo';
 import { AgentTool } from './agents.tools';
 import { SendMessageDto } from './dto/message.dto';
 import type { AgentConfig } from './entities/agent-config.entity';
@@ -67,7 +69,8 @@ import {
 } from './shared/conversation-metadata';
 import { DEFAULT_MAX_STEPS, stepLimit } from './shared/step-limit';
 import { streamTimeouts } from './shared/stream-timeouts';
-import type { BrowserScreenshotEvent } from './tools/remote-execute.tool';
+import type { BrowserScreenshotEvent } from './tools/browser.tools';
+import { redactSensitiveOutput } from './tools/sensitive-output';
 import {
   addSteps,
   addWait,
@@ -77,42 +80,6 @@ import {
   type StatsAccumulator,
 } from './shared/turn-stats';
 import { InvalidInputError, NotFoundError } from '@/common/errors/domain.errors';
-
-/**
- * Whether this run may plan. Agent mode keeps its own plan (`track`): every
- * new plan is approved by the user before any tool runs, and it may grow
- * while it runs. Ask mode never plans, but may still have to `finish` the
- * steps an Agent-mode plan left; otherwise `off`.
- */
-export type PlanningState = 'track' | 'finish' | 'off';
-
-export function planningState(
-  todos: Pick<AgentTodoItem, 'status'>[],
-  agentMode?: AgentMode,
-): PlanningState {
-  if (agentMode === AgentMode.AGENT) return 'track';
-  const unfinished = todos.some(
-    (t) => t.status === 'pending' || t.status === 'in_progress',
-  );
-  return unfinished ? 'finish' : 'off';
-}
-
-/** What is left of the plan tools while an approved plan is finished */
-const FINISH_PLAN_TOOLS = new Set(['transition_step', 'scrap_plan']);
-
-const TRACK_PLAN_CONTEXT =
-  '# AGENT MODE: APPROVED PLAN FIRST (enforced by the system)\n' +
-  'Before any tool call that does work (workspace lookups, commands, connectors, subagents, MCP tools), ' +
-  'call formulate_plan with the steps that reach the goal of the request. The user reviews every new plan and approves it ' +
-  '(choosing whether it runs automatically or asks per command) or rejects it; then transition_step the first step to in_progress. ' +
-  'Tool calls made while no step is in progress are refused, so put data gathering into the plan steps instead of doing it first. Memory tools and load_skill work at any time. ' +
-  'The goal stays pinned above the plan until every step is completed or failed; check each step against it. ' +
-  'Use append_step for work you discover while the plan runs, and scrap_plan if the user changes the task.';
-
-const FINISH_PLAN_CONTEXT =
-  '# AN APPROVED PLAN IS UNFINISHED\n' +
-  'The user approved the CURRENT EXECUTION PLAN above earlier. Finish its remaining steps with transition_step, or call scrap_plan if the user wants something else. ' +
-  'You cannot create a new plan or add steps: only Agent mode plans.';
 
 export interface StreamMessageResult {
   stream: ReadableStream<UIMessageChunk>;
@@ -169,8 +136,6 @@ interface StreamTextOptions {
   agentMode?: AgentMode;
   /** Whether tool calls may block waiting for the user's approval */
   approvalMode?: AgentApprovalMode;
-  /** Whether this run may make (or must finish) a plan */
-  planning?: PlanningState;
   /**
    * When the step cap is hit, force the model to summarize on the last step
    * (default true). The continuation loop passes false for ongoing iterations
@@ -364,11 +329,11 @@ export class AgentsCompletionsService {
    * running subagents, also when the run itself already ended. Returns false
    * if there was nothing to stop. The run stays registered (so `running`
    * stays true) until it has saved its stopped state and cleared itself from
-   * the `ActiveRunRegistry`.
+   * the `RunControl`. The run may be on another API instance.
    */
   async stopRun(conversationId: string): Promise<boolean> {
     // First, so the run queues no subagent after the cancel below
-    const aborted = this.activeRuns.abort(conversationId);
+    const aborted = await this.activeRuns.abort(conversationId);
     if (aborted) {
       // A user stop leaves no step running: reset the in_progress step back
       // to pending so the todo list stops spinning (the live stream is
@@ -381,7 +346,15 @@ export class AgentsCompletionsService {
     }
     const cancelled =
       await this.subagents.cancelForConversation(conversationId);
-    return aborted || cancelled > 0;
+    // Its workers were just cancelled: an exploration left running would
+    // only dispatch more of them
+    const explorationStopped = await this.explorationFinisher
+      .stopConversation(conversationId, 'Stopped by the user')
+      .catch((err) => {
+        this.logger.error('Failed to stop the exploration', err);
+        return false;
+      });
+    return aborted || cancelled > 0 || explorationStopped;
   }
 
   private readonly prompts = PromptRegistry.forDirectory(
@@ -411,11 +384,12 @@ export class AgentsCompletionsService {
     private readonly agentsConfig: AgentsConfigService,
     private readonly modelsCatalog: AgentsModelsCatalogService,
     private readonly subagents: AgentsSubagentsService,
-    private readonly activeRuns: ActiveRunRegistry,
+    private readonly activeRuns: RunControl,
     private readonly llmConfigs: LlmConfigResolver,
     private readonly titles: ConversationTitleService,
     private readonly compaction: ContextCompactionService,
     private readonly redisService: RedisService,
+    private readonly explorationFinisher: ExplorationTaskFinisher,
   ) {}
 
   private getPrompt(fileName: string, data?: Record<string, unknown>): string {
@@ -455,7 +429,7 @@ export class AgentsCompletionsService {
 
   /**
    * Auto-completes todos the LLM left "in_progress" after producing a
-   * response — a safety net for when it forgets transition_step(id,
+   * response — a safety net for when it forgets transition_todo(id,
    * "completed") on the last step. Skipped while pending steps remain: the
    * run stopped early then, and marking unfinished work as done would lie to
    * the user and make the next turn skip it.
@@ -500,7 +474,7 @@ export class AgentsCompletionsService {
       if (inProgressTodos.length === 0) {
         return this.todoRepository.find({
           where: { conversationId },
-          order: { sortOrder: 'ASC' },
+          order: TODO_ORDER,
         });
       }
 
@@ -516,14 +490,14 @@ export class AgentsCompletionsService {
       // Return full updated list for emission
       return this.todoRepository.find({
         where: { conversationId },
-        order: { sortOrder: 'ASC' },
+        order: TODO_ORDER,
       });
     } catch (error) {
       this.logger.error('Failed to reset todos on error', error);
-      return this.todoRepository.find({
-        where: { conversationId },
-        order: { sortOrder: 'ASC' },
-      });
+      // The database may still be failing: the caller's cleanup must not break
+      return this.todoRepository
+        .find({ where: { conversationId }, order: TODO_ORDER })
+        .catch(() => []);
     }
   }
 
@@ -725,19 +699,24 @@ export class AgentsCompletionsService {
 
   /**
    * Gives a message still marked 'streaming' its final status. Only touches
-   * that status, so a message that did finish keeps what onEnd wrote.
+   * that status (and `interrupted`, when a drain cut the run off), so a
+   * message that did finish keeps what onEnd wrote.
    */
   private async settleStreamingMessage(
     messageId: string,
     status: 'aborted' | 'error',
+    abortSignal?: AbortSignal,
   ): Promise<void> {
+    const withStatus = `jsonb_set(COALESCE(metadata, '{}'::jsonb), '{status}', to_jsonb(CAST(:status AS text)))`;
     try {
       await this.messageRepository
         .createQueryBuilder()
         .update()
         .set({
           metadata: () =>
-            `jsonb_set(COALESCE(metadata, '{}'::jsonb), '{status}', to_jsonb(CAST(:status AS text)))`,
+            isRunInterrupted(abortSignal)
+              ? `jsonb_set(${withStatus}, '{interrupted}', 'true'::jsonb)`
+              : withStatus,
         })
         .setParameter('status', status)
         .where('id = :id', { id: messageId })
@@ -753,15 +732,21 @@ export class AgentsCompletionsService {
     agentMode: AgentMode,
     workspaceId: string,
     userId: string,
+    approvalMode?: AgentApprovalMode,
   ): Promise<string> {
     if (agentMode !== AgentMode.AGENT) return '';
-    return this.subagents.buildSubagentsPrompt(workspaceId, userId);
+    return this.subagents.buildSubagentsPrompt(
+      workspaceId,
+      userId,
+      approvalMode,
+    );
   }
 
   /**
    * dispatch_subagent / get_subagent_result / wait_for_subagents, AGENT mode
-   * only. They only read, queue or wait, but stay gated so nothing runs before
-   * a plan is approved.
+   * only. They only read, queue or wait, but go through the approval gate and
+   * the guard like any tool, so the approval mode applies and the targets of a
+   * dispatch stay inside the scope.
    */
   private getSubagentTools(
     agentMode: AgentMode,
@@ -790,34 +775,12 @@ export class AgentsCompletionsService {
     );
   }
 
-  /**
-   * Plan tools for this run: none when planning is off, all of them for
-   * Agent mode's own plan (each new one reviewed by the user), and only the
-   * tools that finish or drop an approved plan when one is left over.
-   */
-  private getPlanTools(
-    planning: PlanningState,
-    conversationId: string,
-    emitter: EventEmitter,
-    plan: { workspaceId: string; approval: ApprovalSettings },
-  ): ToolSet {
-    if (planning === 'off') return {};
-    const tools = this.agentTool.getTodoTools(conversationId, emitter, {
-      ...plan,
-      selfManaged: planning === 'track',
-    }) as ToolSet;
-    if (planning === 'track') return tools;
-    return Object.fromEntries(
-      Object.entries(tools).filter(([name]) => FINISH_PLAN_TOOLS.has(name)),
-    );
-  }
-
   private async loadTodoItems(
     conversationId: string,
   ): Promise<AgentTodoItem[]> {
     const entities = await this.todoRepository.find({
       where: { conversationId },
-      order: { sortOrder: 'ASC' },
+      order: TODO_ORDER,
     });
     return entities.map((t) => ({
       id: t.id,
@@ -877,23 +840,15 @@ export class AgentsCompletionsService {
     const userContext = formatUserInstructions(agentConfig);
     const projectContext = await this.projectContext(conversation, workspaceId);
 
-    const todos = await this.loadTodoItems(conversation.id);
-    const planning = planningState(todos, agentMode);
-    // Ask mode never plans, so it gets no plan prompt and no finished plan
+    // The orchestrator keeps todos in Agent mode whether or not an exploration
+    // runs; Ask mode has no todo tools, so it shows no list either
     const todosContext =
-      planning === 'off'
-        ? ''
-        : formatTodosToPrompt(todos, conversation.metadata?.goal);
-    const planContext =
-      planning === 'off'
-        ? ''
-        : [
-            this.getPrompt('PLAN.md'),
-            {
-              track: TRACK_PLAN_CONTEXT,
-              finish: FINISH_PLAN_CONTEXT,
-            }[planning],
-          ].join('\n\n');
+      agentMode === AgentMode.AGENT
+        ? formatTodosToPrompt(
+            await this.loadTodoItems(conversation.id),
+            conversation.metadata?.goal,
+          )
+        : '';
 
     // Inject conversation summary if available (from auto-compaction)
     const summaryContext = conversation.summary
@@ -912,7 +867,6 @@ export class AgentsCompletionsService {
       agentConfig?.memoryEnabled ? ltmContext : '',
       stmContext,
       todosContext,
-      planContext,
       currentTimeContext,
     ].filter((part): part is string => !!part);
   }
@@ -1119,7 +1073,12 @@ export class AgentsCompletionsService {
               ? // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any
                 { parts: parts as any }
               : {}),
-            metadata: { ...assistantMessageMetadata, status },
+            metadata: {
+              ...assistantMessageMetadata,
+              status,
+              // A deploy cut the run off, not the user: the chat offers to continue
+              ...(isRunInterrupted(abortSignal) ? { interrupted: true } : {}),
+            },
           },
         );
       } catch (err) {
@@ -1158,7 +1117,11 @@ export class AgentsCompletionsService {
         todosEmitter,
         finishPromise,
         settle: async (status) => {
-          await this.settleStreamingMessage(assistantMessageId, status);
+          await this.settleStreamingMessage(
+            assistantMessageId,
+            status,
+            abortSignal,
+          );
           return 'none';
         },
         getFinishReason: () => undefined,
@@ -1387,7 +1350,10 @@ export class AgentsCompletionsService {
                     toolName: toolCall.toolName,
                     args: toolCall.input as Record<string, unknown>,
                     result:
-                      (toolResult?.output as Record<string, unknown>) ?? null,
+                      (redactSensitiveOutput(
+                        toolCall.toolName,
+                        toolResult?.output,
+                      ) as Record<string, unknown>) ?? null,
                     isError: !toolResult,
                   }),
                 );
@@ -1544,8 +1510,8 @@ export class AgentsCompletionsService {
     const MAX_STALLED_ITERATIONS = 2;
     const MAX_CONSECUTIVE_ERRORS = 3;
     const isAgentMode = agentMode === AgentMode.AGENT;
-    // Keep running an approved plan to its end, in Ask mode too
-    const continuesPlan = isAgentMode || options.planning === 'finish';
+    // Keep working through the todo list to its end (Agent mode)
+    const continuesPlan = isAgentMode;
     let stalledIterations = 0;
     let consecutiveErrors = 0;
     let lastFingerprint: string | undefined;
@@ -1726,7 +1692,8 @@ export class AgentsCompletionsService {
       };
       todosEmitter.on('remote-execute-output', onRemoteExecuteOutput);
 
-      // The page after each browser command, for the live Browser panel.
+      // The page after each browser action (a browser_* tool not in the
+      // manifest's readOnly list), for the live Browser panel.
       // Transient: never part of the saved message.
       const onBrowserScreenshot = (data: BrowserScreenshotEvent) => {
         if (controllerClosed) return;
@@ -1759,16 +1726,6 @@ export class AgentsCompletionsService {
       };
       todosEmitter.on('approval-resolved', onApprovalResolved);
 
-      // The user approved a plan and picked how it runs: sync the selector
-      const onApprovalModeChanged = (data: { mode: AgentApprovalMode }) => {
-        if (controllerClosed) return;
-        controller.enqueue({
-          type: 'data-approval-mode-changed',
-          data,
-        } as unknown as UIMessageChunk);
-      };
-      todosEmitter.on('approval-mode-changed', onApprovalModeChanged);
-
       // Subscribe to stream-error events (provider errors propagated to frontend)
       const onStreamError = (data: { message: string }) => {
         if (controllerClosed) return;
@@ -1791,7 +1748,7 @@ export class AgentsCompletionsService {
           } as unknown as UIMessageChunk);
         },
       );
-      // ...and the pages their browser commands load, for the same panel
+      // ...and the pages after their browser_* actions, for the same panel
       const unsubscribeSubagentScreenshots =
         this.subagents.subscribeScreenshots(
           conversationId,
@@ -1820,6 +1777,29 @@ export class AgentsCompletionsService {
         .catch((error: unknown) =>
           this.logger.warn(
             `HTTP log subscribe failed for ${conversationId}: ${String(error)}`,
+          ),
+        );
+
+      // The exploration engine's parts for this conversation (a question for
+      // the owner, a graph update). Through Redis because the planner and the
+      // workers may run on another instance. Transient: a reload refetches
+      // the snapshot, which lists the pending questions.
+      const explorationChan = explorationChannel(conversationId);
+      const onExploration = (channel: string, message: string) => {
+        if (channel !== explorationChan || controllerClosed) return;
+        const part = parseStreamPart(message);
+        if (!part) return;
+        controller.enqueue({
+          type: part.type,
+          data: part.data,
+          transient: true,
+        });
+      };
+      this.redisService
+        .subscribe(explorationChan, onExploration)
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Exploration subscribe failed for ${conversationId}: ${String(error)}`,
           ),
         );
 
@@ -1960,8 +1940,8 @@ export class AgentsCompletionsService {
           // This iteration's prompt consumed the injected subagent results
           pendingDeliveryIds = [];
 
-          // Auto-continue while a plan has pending steps (Agent or Plan
-          // mode), or once background subagents hand their results back
+          // Auto-continue while the todo list has pending steps (Agent mode),
+          // or once background subagents hand their results back
           const todos = continuesPlan
             ? await this.loadTodoItems(conversationId)
             : [];
@@ -1979,7 +1959,7 @@ export class AgentsCompletionsService {
               pendingDeliveryIds = delivered.ids;
             } else if (continuesPlan && hitStepLimit) {
               // The step cap cut the model off mid-work and there is no pending
-              // plan step to drive a follow-up: tell it to carry on so the task
+              // todo to drive a follow-up: tell it to carry on so the task
               // actually finishes. Bounded by MAX_SAFETY_ITERATIONS, mid-loop
               // compaction, and the forced summary on the final pass.
               followUp =
@@ -2081,6 +2061,13 @@ export class AgentsCompletionsService {
         unsubscribeSubagents();
         unsubscribeSubagentScreenshots();
         this.redisService
+          .unsubscribe(explorationChan, onExploration)
+          .catch((error: unknown) =>
+            this.logger.warn(
+              `Exploration unsubscribe failed for ${conversationId}: ${String(error)}`,
+            ),
+          );
+        this.redisService
           .unsubscribe(httpLogChan, onHttpRequests)
           .catch((error: unknown) =>
             this.logger.warn(
@@ -2092,7 +2079,20 @@ export class AgentsCompletionsService {
         // 'streaming'
         const endStatus = abortSignal?.aborted ? 'aborted' : 'error';
         await settleIteration?.(endStatus);
-        await this.settleStreamingMessage(currentAssistantMessageId, endStatus);
+        await this.settleStreamingMessage(
+          currentAssistantMessageId,
+          endStatus,
+          abortSignal,
+        );
+        // `stopRun` resets the in-progress step at once, but a todo call that
+        // was already in flight can land after it, and a deploy interrupts
+        // without it: reset again once the run has really ended, so a later
+        // "continue" finds no step stuck in progress
+        if (abortSignal?.aborted || isRunInterrupted(abortSignal)) {
+          await this.resetTodosOnError(conversationId).catch((err) =>
+            this.logger.error('Failed to reset todos after an abort', err),
+          );
+        }
         // Results injected into a prompt that never completed go back to
         // the queue so the next message delivers them
         await releasePendingDelivery();
@@ -2104,7 +2104,6 @@ export class AgentsCompletionsService {
         todosEmitter.off('browser-screenshot', onBrowserScreenshot);
         todosEmitter.off('approval-required', onApprovalRequired);
         todosEmitter.off('approval-resolved', onApprovalResolved);
-        todosEmitter.off('approval-mode-changed', onApprovalModeChanged);
         todosEmitter.off('stream-error', onStreamError);
 
         // Auto-complete stuck in_progress todos AFTER all continuation
@@ -2190,7 +2189,8 @@ export class AgentsCompletionsService {
       userId,
     );
 
-    // Step 1.5: Apply a changed approval mode and drop any approved plan
+    // Step 1.5: Apply a changed approval mode and forget the conversation's
+    // "allow all" / "allow tool" grants
     if (dto.approvalMode && dto.approvalMode !== conversation.approvalMode) {
       await this.approvals.resetConversation(conversation.id);
       conversation.approvalMode = dto.approvalMode;
@@ -2257,12 +2257,17 @@ export class AgentsCompletionsService {
     const agentMode = dto.agentMode || conversation.agentMode || AgentMode.ASK;
 
     // Step 9: Independent inputs of the run, loaded concurrently: skills,
-    // background subagents the agent can delegate to, the plan and the
+    // background subagents the agent can delegate to, the todo list and the
     // external MCP tools
     const [skillsPrompt, subagentsPrompt, todoItems, mcpTools] =
       await Promise.all([
         this.agentsSkillsService.buildSkillsPrompt(workspaceId),
-        this.getSubagentsPrompt(agentMode, workspaceId, userId),
+        this.getSubagentsPrompt(
+          agentMode,
+          workspaceId,
+          userId,
+          conversation.approvalMode,
+        ),
         this.loadTodoItems(conversation.id),
         this.agentsMcpService.getTools(workspaceId),
       ]);
@@ -2291,15 +2296,18 @@ export class AgentsCompletionsService {
     // Step 11: Create a shared event emitter for broadcasting todo updates to the stream
     const todosEmitter = new EventEmitter();
 
-    const planning = planningState(todoItems, agentMode);
+    // Agent mode offers the orchestrator's exploration, todo and subagent tools;
+    // the main agent dispatches specialists whether or not an exploration is
+    // running
+    const isAgentMode = agentMode === AgentMode.AGENT;
 
     // Agent mode: derive this objective's goal from the question and stream it
-    // to the UI right away (like the title), unless a plan is still running.
-    // Fire-and-forget; the agent's formulate_plan may refine it afterwards.
+    // to the UI right away (like the title), unless a todo list is still being
+    // worked. Fire-and-forget; the agent's set_todos may refine it afterwards.
     const hasActivePlan = todoItems.some(
       (t) => t.status === 'pending' || t.status === 'in_progress',
     );
-    if (agentMode === AgentMode.AGENT && !hasActivePlan) {
+    if (isAgentMode && !hasActivePlan) {
       void this.titles.generateGoal(
         conversation.id,
         llmConfig,
@@ -2311,17 +2319,10 @@ export class AgentsCompletionsService {
       );
     }
 
-    // Shared by every tool of this run: approving a plan switches its mode
+    // Shared by every tool of this run; they read it at call time
     const approval: ApprovalSettings = {
       userId,
       mode: conversation.approvalMode,
-      // In Agent mode nothing runs before a step of an approved plan started
-      ...(planning === 'track' && {
-        needsTodo: async () =>
-          !(await this.todoRepository.exists({
-            where: { conversationId: conversation.id, status: 'in_progress' },
-          })),
-      }),
     };
 
     const externalMcpTools = this.agentTool.wrapExternalToolsWithApproval(
@@ -2335,6 +2336,18 @@ export class AgentsCompletionsService {
     // Set by the continuation loop: ties results read by a tool to its iteration
     const subagentHooks: { onResultRead?: (id: string) => void } = {};
 
+    // Obscura's browser_* tools, Agent mode only; its live view goes out on
+    // the emitter like the other browser pages
+    const browserTools = await this.agentTool.getBrowserTools({
+      workspaceId,
+      userId,
+      mode: agentMode,
+      emitter: todosEmitter,
+      conversationId: conversation.id,
+      approval,
+      projectId: conversation.projectId,
+    });
+
     // Get tools for the current agent mode
     const tools = {
       // Built-in tools below take precedence over colliding external names.
@@ -2347,12 +2360,22 @@ export class AgentsCompletionsService {
         conversation.id,
         approval,
         conversation.projectId,
+        undefined,
+        undefined,
+        isAgentMode ? { role: 'chat' } : undefined,
       ) as ToolSet),
-      ...this.getPlanTools(planning, conversation.id, todosEmitter, {
-        workspaceId,
-        approval,
-      }),
+      ...(browserTools as ToolSet),
+      // The todo list is the main agent's context, never a gate on its tools
+      ...(isAgentMode
+        ? (this.agentTool.getTodoTools(
+            workspaceId,
+            conversation.id,
+            todosEmitter,
+          ) as ToolSet)
+        : {}),
       ...(loadSkillTool ? { load_skill: loadSkillTool } : {}),
+      // The main agent orchestrates specialists itself: dispatch_subagent and
+      // its siblings in every Agent mode turn, exploration or not
       ...this.getSubagentTools(agentMode, {
         conversationId: conversation.id,
         workspaceId,
@@ -2411,7 +2434,6 @@ export class AgentsCompletionsService {
       abortSignal,
       agentMode,
       approvalMode: conversation.approvalMode,
-      planning,
       workspaceId,
       userId,
       agentConfig,

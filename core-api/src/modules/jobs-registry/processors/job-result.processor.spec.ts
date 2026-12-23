@@ -12,6 +12,20 @@ import { JobResultProcessor } from '@/modules/jobs-registry/processors/job-resul
 import { WorkflowRunnerService } from '@/modules/jobs-registry/workflow-runner.service';
 import { JOB_RESULT_SYNCED_EVENT } from '@/modules/jobs-registry/job.events';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { ConnectorRegistryService } from '@/modules/connectors/connector-registry.service';
+import type { Tool } from '@/modules/tools/entities/tools.entity';
+import { WorkerInstance } from '@/modules/workers/entities/worker.entity';
+
+// No tool is built in; tests that need one swap the module's list.
+let mockBuiltInTools: Tool[] = [];
+jest.mock('@/modules/tools/tools-provider/built-in-tools', () => ({
+  get builtInTools() {
+    return mockBuiltInTools;
+  },
+}));
+afterEach(() => {
+  mockBuiltInTools = [];
+});
 
 describe('JobResultProcessor', () => {
   let processor: JobResultProcessor;
@@ -41,6 +55,15 @@ describe('JobResultProcessor', () => {
 
   const mockJobRepository = {
     update: jest.fn(),
+    manager: { findOne: jest.fn() },
+  };
+
+  const mockConnectorRegistry = {
+    getConnector: jest.fn((slug: string) =>
+      ['subfinder', 'httpx', 'naabu'].includes(slug)
+        ? { slug, preinstalled: true }
+        : null,
+    ),
   };
 
   const mockEvents = {
@@ -73,6 +96,10 @@ describe('JobResultProcessor', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockJobRepository.update.mockResolvedValue({ affected: 1 });
+    mockJobRepository.manager.findOne.mockResolvedValue({
+      id: 'worker-1',
+      singleDataFromFindings: true,
+    });
     mockEvents.emitAsync.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
@@ -101,6 +128,10 @@ describe('JobResultProcessor', () => {
         {
           provide: getRepositoryToken(Job),
           useValue: mockJobRepository,
+        },
+        {
+          provide: ConnectorRegistryService,
+          useValue: mockConnectorRegistry,
         },
         {
           provide: EventEmitter2,
@@ -277,118 +308,6 @@ describe('JobResultProcessor', () => {
     });
   });
 
-  describe('when a built-in tool finds nothing to scan', () => {
-    const naabuJob = () =>
-      ({
-        ...baseJob,
-        tool: {
-          name: 'naabu',
-          type: WorkerType.BUILT_IN,
-          categories: [{ name: ToolCategory.PORTS_SCANNER, targetTypes: [] }],
-        },
-        category: ToolCategory.PORTS_SCANNER,
-      }) as unknown as Job;
-
-    // naabu exits non-zero when the host does not resolve. That is the target's
-    // condition, not the tool's failure: the job must complete with an empty
-    // result (previously it failed, and with the DAG engine a failed job skipped
-    // every step that needed it — one unroutable host killed the whole chain).
-    it('should complete the job instead of failing it', async () => {
-      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(naabuJob());
-      mockStorageService.readJsonFile.mockResolvedValue({
-        jobId: 'job-1',
-        error: true,
-        raw: '[FTL] Could not run enumeration = no valid ipv4 or ipv6 targets were found',
-        payload: [],
-      });
-
-      await processor.process(baseBullJob);
-
-      expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
-      expect(mockJobsRegistryService.handleJobError).not.toHaveBeenCalled();
-      expect(mockJobRepository.update).toHaveBeenCalledWith(
-        { id: 'job-1', status: JobStatus.IN_PROGRESS },
-        expect.objectContaining({ status: JobStatus.COMPLETED }),
-      );
-      expect(mockWorkflowRunnerService.onJobTerminal).toHaveBeenCalled();
-    });
-
-    // The FTL line is the same when the worker's resolver is unreachable. A host
-    // that discovery already resolved is not "nothing to scan": completing it
-    // hid a broken worker DNS behind a `done` step with zero ports.
-    it.each([
-      ['an A record', { A: ['104.18.10.66'] }],
-      ['only an AAAA record', { AAAA: ['2606:4700::6812:a42'] }],
-    ])(
-      'should fail the job when discovery resolved the host to %s',
-      async (_label, dnsRecords) => {
-        mockJobsRegistryService.findJobForUpdate.mockResolvedValue({
-          ...naabuJob(),
-          asset: { value: 'opencode.ai', dnsRecords },
-        });
-        mockStorageService.readJsonFile.mockResolvedValue({
-          jobId: 'job-1',
-          error: true,
-          raw: '[FTL] Could not run enumeration: no valid ipv4 or ipv6 targets were found',
-        });
-        const lastAttemptBullJob = {
-          ...baseBullJob,
-          attemptsMade: 2,
-        } as unknown as Parameters<JobResultProcessor['process']>[0];
-
-        await expect(processor.process(lastAttemptBullJob)).rejects.toThrow(
-          /opencode\.ai resolved during discovery.*worker's DNS/,
-        );
-
-        expect(mockJobsRegistryService.handleJobError).toHaveBeenCalled();
-        expect(mockJobRepository.update).not.toHaveBeenCalled();
-      },
-    );
-
-    it('should complete the job when discovery found no address for the host', async () => {
-      mockJobsRegistryService.findJobForUpdate.mockResolvedValue({
-        ...naabuJob(),
-        asset: {
-          value: 'stats.dev.opencode.ai',
-          dnsRecords: { SOA: ['dns.cloudflare.com'], A: [] },
-        },
-      });
-      mockStorageService.readJsonFile.mockResolvedValue({
-        jobId: 'job-1',
-        error: true,
-        raw: '[FTL] Could not run enumeration: no valid ipv4 or ipv6 targets were found',
-      });
-
-      await processor.process(baseBullJob);
-
-      expect(mockJobsRegistryService.handleJobError).not.toHaveBeenCalled();
-      expect(mockJobRepository.update).toHaveBeenCalledWith(
-        { id: 'job-1', status: JobStatus.IN_PROGRESS },
-        expect.objectContaining({ status: JobStatus.COMPLETED }),
-      );
-    });
-
-    it('should still fail the job on a real tool error', async () => {
-      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(naabuJob());
-      mockStorageService.readJsonFile.mockResolvedValue({
-        jobId: 'job-1',
-        error: true,
-        raw: 'naabu: permission denied',
-      });
-      const lastAttemptBullJob = {
-        ...baseBullJob,
-        attemptsMade: 2,
-      } as unknown as Parameters<JobResultProcessor['process']>[0];
-
-      await expect(processor.process(lastAttemptBullJob)).rejects.toThrow(
-        'permission denied',
-      );
-
-      expect(mockJobsRegistryService.handleJobError).toHaveBeenCalled();
-      expect(mockJobRepository.update).not.toHaveBeenCalled();
-    });
-  });
-
   describe('when processing succeeds for an external tool', () => {
     it('should complete the job and delete the result file', async () => {
       mockJobsRegistryService.findJobForUpdate.mockResolvedValue(baseJob);
@@ -420,22 +339,22 @@ describe('JobResultProcessor', () => {
       );
     });
 
-    // Regression: naabu (and the other built-ins) exit 0 with an empty stdout
-    // when they find nothing — a host with no open port, a name that does not
-    // resolve, or a target dropping the probes. Failing the job there turns a
-    // normal "nothing here" into a failed step whose dependents are then
-    // skipped, so the whole recon chain died on wildcard-heavy domains.
+    // Regression: a built-in CLI exits 0 with an empty stdout when it finds
+    // nothing. Failing the job there turns a normal "nothing here" into a
+    // failed step whose dependents are then skipped.
     it('should complete a built-in job that produced no output instead of failing it', async () => {
-      const naabuJob = {
+      // No tool is built in any more; a test-only one exercises the path.
+      mockBuiltInTools = [{ name: 'host-probe', parser: JSON.parse } as unknown as Tool];
+      const builtInJob = {
         ...baseJob,
         tool: {
-          name: 'naabu',
+          name: 'host-probe',
           type: WorkerType.BUILT_IN,
-          categories: [{ name: ToolCategory.PORTS_SCANNER, targetTypes: [] }],
+          categories: [{ name: ToolCategory.SCREENSHOT, targetTypes: [] }],
         },
-        category: ToolCategory.PORTS_SCANNER,
+        category: ToolCategory.SCREENSHOT,
       } as unknown as Job;
-      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(naabuJob);
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(builtInJob);
       mockStorageService.readJsonFile.mockResolvedValue({
         jobId: 'job-1',
         error: false,
@@ -473,6 +392,467 @@ describe('JobResultProcessor', () => {
         'job-1-1710000000000.json',
         'job-results',
       );
+    });
+  });
+
+  describe('when a connector reports subdomains or http_probe items in raw', () => {
+    const connectorJob = (category: ToolCategory, name: string) =>
+      ({
+        ...baseJob,
+        tool: { name, type: WorkerType.CONNECTOR, categories: [] },
+        category,
+      }) as unknown as Job;
+    const result = (raw: string, extra: object = {}) =>
+      mockStorageService.readJsonFile.mockResolvedValue({
+        jobId: 'job-1',
+        raw,
+        ...extra,
+      });
+
+    it('syncs the subdomains array', async () => {
+      const job = connectorJob(ToolCategory.SUBDOMAINS, 'subfinder');
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(job);
+      const items = [{ value: 'a.example.com', dnsRecords: { A: ['1.2.3.4'] } }];
+      result(JSON.stringify(items), { payload: [] });
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).toHaveBeenCalledWith({
+        data: items,
+        job,
+      });
+      expect(mockJobRepository.update).toHaveBeenCalledWith(
+        { id: 'job-1', status: JobStatus.IN_PROGRESS },
+        expect.objectContaining({ status: JobStatus.COMPLETED }),
+      );
+    });
+
+    it('syncs the httpx object with its snake_case keys intact', async () => {
+      const job = connectorJob(ToolCategory.HTTP_PROBE, 'httpx');
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(job);
+      const item = { url: 'https://a.example.com', status_code: 200 };
+      result(JSON.stringify([item]));
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).toHaveBeenCalledWith({
+        data: item,
+        job,
+      });
+    });
+
+    it('uses the first http_probe item and warns about the rest', async () => {
+      const job = connectorJob(ToolCategory.HTTP_PROBE, 'httpx');
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(job);
+      const warn = jest
+        .spyOn(
+          (processor as unknown as { logger: { warn: () => void } }).logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+      result(JSON.stringify([{ status_code: 200 }, { status_code: 404 }]));
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).toHaveBeenCalledWith({
+        data: { status_code: 200 },
+        job,
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('2 items'));
+    });
+
+    it('prefers the first successful http_probe item over a failed probe', async () => {
+      const job = connectorJob(ToolCategory.HTTP_PROBE, 'httpx');
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(job);
+      jest
+        .spyOn(
+          (processor as unknown as { logger: { warn: () => void } }).logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+      const ok = { url: 'https://a.example.com:8443', status_code: 200 };
+      result(
+        JSON.stringify([
+          { url: 'http://a.example.com:8443', failed: true },
+          { url: 'https://a.example.com:8443' },
+          ok,
+        ]),
+      );
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).toHaveBeenCalledWith({
+        data: ok,
+        job,
+      });
+    });
+
+    it('falls back to the first http_probe item when none succeeded', async () => {
+      const job = connectorJob(ToolCategory.HTTP_PROBE, 'httpx');
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(job);
+      jest
+        .spyOn(
+          (processor as unknown as { logger: { warn: () => void } }).logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+      const first = { url: 'http://a.example.com', failed: true };
+      result(JSON.stringify([first, { url: 'https://a.example.com', failed: true }]));
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).toHaveBeenCalledWith({
+        data: first,
+        job,
+      });
+    });
+
+    it('ignores items that are not plain objects and warns with the count', async () => {
+      const job = connectorJob(ToolCategory.SUBDOMAINS, 'subfinder');
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(job);
+      const warn = jest
+        .spyOn(
+          (processor as unknown as { logger: { warn: () => void } }).logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+      const item = { value: 'a.example.com' };
+      result(JSON.stringify([item, 'junk', 7, null, ['x']]));
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).toHaveBeenCalledWith({
+        data: [item],
+        job,
+      });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('ignored 4 non-object items'),
+      );
+    });
+
+    it.each([
+      [ToolCategory.SUBDOMAINS, 'subfinder'],
+      [ToolCategory.HTTP_PROBE, 'httpx'],
+    ])('completes an empty %s result without syncing', async (category, name) => {
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+        connectorJob(category, name),
+      );
+      result('[]');
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+      expect(mockJobRepository.update).toHaveBeenCalledWith(
+        { id: 'job-1', status: JobStatus.IN_PROGRESS },
+        expect.objectContaining({ status: JobStatus.COMPLETED }),
+      );
+    });
+
+    it('prefers a non-empty typed payload over raw', async () => {
+      const job = connectorJob(ToolCategory.SUBDOMAINS, 'subfinder');
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(job);
+      const payload = [{ value: 'p.example.com', dnsRecords: {} }];
+      result('[{"value":"r.example.com"}]', { payload });
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).toHaveBeenCalledWith({
+        data: payload,
+        job,
+      });
+    });
+
+    it.each([
+      ['absent', undefined],
+      ['empty', ''],
+      ['null', null],
+    ])(
+      'fails a preinstalled connector job whose raw is %s (old worker)',
+      async (_label, raw) => {
+        mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+          connectorJob(ToolCategory.HTTP_PROBE, 'httpx'),
+        );
+        mockStorageService.readJsonFile.mockResolvedValue({
+          jobId: 'job-1',
+          raw,
+          payload: [],
+        });
+
+        const error = await processor
+          .process(baseBullJob)
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(UnrecoverableError);
+        expect((error as Error).message).toBe(
+          'httpx result arrived without structured data; upgrade the worker',
+        );
+        expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+        expect(mockJobRepository.update).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ status: JobStatus.COMPLETED }),
+        );
+        expect(mockJobsRegistryService.handleJobError).toHaveBeenCalled();
+      },
+    );
+
+    // An older worker sends the CLI's plain output (one host per line), which
+    // must not be read as "nothing found".
+    it.each([
+      ['plain text', 'a.example.com\nb.example.com'],
+      ['a JSON value that is not an array', '{"value":"a.example.com"}'],
+    ])(
+      'fails a preinstalled connector job whose raw is %s (old worker)',
+      async (_label, raw) => {
+        mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+          connectorJob(ToolCategory.SUBDOMAINS, 'subfinder'),
+        );
+        result(raw, { payload: [] });
+
+        const error = await processor
+          .process(baseBullJob)
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(UnrecoverableError);
+        // The parser's reason, plus the likely cause for these categories.
+        expect((error as Error).message).toMatch(
+          /^subfinder sent an unparseable subdomains result: .+; an older worker sends plain output, upgrade the worker$/,
+        );
+        expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+        expect(mockJobsRegistryService.handleJobError).toHaveBeenCalled();
+      },
+    );
+
+    it('still completes a third-party connector job with no raw', async () => {
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+        connectorJob(ToolCategory.SUBDOMAINS, 'third-party'),
+      );
+      mockStorageService.readJsonFile.mockResolvedValue({
+        jobId: 'job-1',
+        payload: [],
+      });
+
+      await processor.process(baseBullJob);
+
+      expect(mockJobRepository.update).toHaveBeenCalledWith(
+        { id: 'job-1', status: JobStatus.IN_PROGRESS },
+        expect.objectContaining({ status: JobStatus.COMPLETED }),
+      );
+    });
+
+    it.each([
+      ['a log line', 'resolving 3 hosts'],
+      ['a JSON value that is not an array', '{"value":"a.example.com"}'],
+    ])(
+      'skips the sync and completes the job when raw is %s',
+      async (_label, raw) => {
+        mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+          connectorJob(ToolCategory.SUBDOMAINS, 'third-party'),
+        );
+        const warn = jest
+          .spyOn(
+            (processor as unknown as { logger: { warn: () => void } }).logger,
+            'warn',
+          )
+          .mockImplementation(() => undefined);
+        result(raw);
+
+        await processor.process(baseBullJob);
+
+        expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+        expect(mockJobsRegistryService.handleJobError).not.toHaveBeenCalled();
+        expect(mockJobRepository.update).toHaveBeenCalledWith(
+          { id: 'job-1', status: JobStatus.IN_PROGRESS },
+          expect.objectContaining({ status: JobStatus.COMPLETED }),
+        );
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('unparseable'),
+        );
+      },
+    );
+  });
+
+  describe('when a connector reports a screenshot in raw', () => {
+    const screenshotJob = (name = 'obscura') =>
+      ({
+        ...baseJob,
+        tool: { name, type: WorkerType.CONNECTOR, categories: [] },
+        category: ToolCategory.SCREENSHOT,
+      }) as unknown as Job;
+    const preinstalled = () =>
+      mockConnectorRegistry.getConnector.mockReturnValueOnce({
+        slug: 'obscura',
+        preinstalled: true,
+      });
+    const result = (raw: string | undefined) =>
+      mockStorageService.readJsonFile.mockResolvedValue({ jobId: 'job-1', raw });
+    const completed = () =>
+      expect(mockJobRepository.update).toHaveBeenCalledWith(
+        { id: 'job-1', status: JobStatus.IN_PROGRESS },
+        expect.objectContaining({ status: JobStatus.COMPLETED }),
+      );
+
+    it('syncs the payload the built-in screenshot would have synced', async () => {
+      const job = screenshotJob();
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(job);
+      preinstalled();
+      const payload = { screenshot: 'aGVsbG8=', url: 'https://a.example.com' };
+      result(JSON.stringify(payload));
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).toHaveBeenCalledWith({
+        data: payload,
+        job,
+      });
+      completed();
+    });
+
+    it.each([
+      ['an empty screenshot', '{"screenshot":"","url":"https://a.example.com"}'],
+      ['an empty raw', ''],
+      ['no raw', undefined],
+    ])(
+      'completes a preinstalled connector job with %s without syncing',
+      async (_label, raw) => {
+        mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+          screenshotJob(),
+        );
+        preinstalled();
+        result(raw);
+
+        await processor.process(baseBullJob);
+
+        expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+        expect(mockJobsRegistryService.handleJobError).not.toHaveBeenCalled();
+        completed();
+      },
+    );
+
+    // An older worker reads only Result.data, which the connector SDK never
+    // sets, so its screenshot result is always empty: a lost image.
+    it.each([
+      ['no raw', undefined],
+      ['an empty raw', ''],
+    ])(
+      'fails a job with %s from a worker that does not read finding data',
+      async (_label, raw) => {
+        mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+          screenshotJob(),
+        );
+        preinstalled();
+        mockJobRepository.manager.findOne.mockResolvedValue({
+          id: 'worker-1',
+          singleDataFromFindings: false,
+        });
+        result(raw);
+
+        const error = await processor
+          .process(baseBullJob)
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(UnrecoverableError);
+        expect((error as Error).message).toBe(
+          'screenshot result arrived without image data; upgrade the worker',
+        );
+        expect(mockJobRepository.manager.findOne).toHaveBeenCalledWith(
+          WorkerInstance,
+          expect.objectContaining({ where: { id: 'worker-1' } }),
+        );
+        expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+        expect(mockJobsRegistryService.handleJobError).toHaveBeenCalled();
+      },
+    );
+
+    it('does not look the worker up when the screenshot arrived', async () => {
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+        screenshotJob(),
+      );
+      preinstalled();
+      result('{"screenshot":"aGVsbG8=","url":"https://a.example.com"}');
+
+      await processor.process(baseBullJob);
+
+      expect(mockJobRepository.manager.findOne).not.toHaveBeenCalled();
+      completed();
+    });
+
+    it('fails a preinstalled connector job whose raw is not a screenshot', async () => {
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+        screenshotJob(),
+      );
+      preinstalled();
+      result('{"screenshot":7,"url":"https://a.example.com"}');
+
+      const error = await processor
+        .process(baseBullJob)
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(UnrecoverableError);
+      expect((error as Error).message).toBe(
+        'obscura sent an unparseable screenshot result: Connector screenshot result for job job-1 is invalid: screenshot',
+      );
+      expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+      expect(mockJobsRegistryService.handleJobError).toHaveBeenCalled();
+    });
+
+    it('fails a preinstalled connector job whose raw is not JSON with the parse error', async () => {
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+        screenshotJob(),
+      );
+      preinstalled();
+      result('rendering https://a.example.com');
+
+      const error = await processor
+        .process(baseBullJob)
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(UnrecoverableError);
+      expect((error as Error).message).toMatch(
+        /^obscura sent an unparseable screenshot result: .*JSON/,
+      );
+      expect((error as Error).message).not.toContain('upgrade the worker');
+      expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+      expect(mockJobsRegistryService.handleJobError).toHaveBeenCalled();
+    });
+
+    it('logs a page that did not render as no screenshot', async () => {
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+        screenshotJob(),
+      );
+      preinstalled();
+      const log = jest
+        .spyOn(
+          (processor as unknown as { logger: { log: () => void } }).logger,
+          'log',
+        )
+        .mockImplementation(() => undefined);
+      result('{"screenshot":"","url":"https://a.example.com"}');
+
+      await processor.process(baseBullJob);
+
+      expect(log).toHaveBeenCalledWith(
+        'Connector obscura returned no screenshot for job job-1; completing with an empty result',
+      );
+    });
+
+    it('skips the sync of a third-party connector whose raw is not JSON', async () => {
+      mockJobsRegistryService.findJobForUpdate.mockResolvedValue(
+        screenshotJob('third-party'),
+      );
+      const warn = jest
+        .spyOn(
+          (processor as unknown as { logger: { warn: () => void } }).logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+      result('rendering https://a.example.com');
+
+      await processor.process(baseBullJob);
+
+      expect(mockDataAdapterService.syncData).not.toHaveBeenCalled();
+      expect(mockJobsRegistryService.handleJobError).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unparseable'));
+      completed();
     });
   });
 
@@ -556,21 +936,10 @@ describe('JobResultProcessor', () => {
       expect(mockEvents.emitAsync).not.toHaveBeenCalled();
     });
 
-    it('announces any category, but never a benign "nothing to scan"', async () => {
+    it('announces any category', async () => {
       mockJobsRegistryService.findJobForUpdate.mockResolvedValue(baseJob);
       mockStorageService.readJsonFile.mockResolvedValue({ error: false, raw: null, payload: [] });
-      await processor.process(baseBullJob);
-      expect(mockEvents.emitAsync).toHaveBeenCalledTimes(1);
 
-      mockJobsRegistryService.findJobForUpdate.mockResolvedValue({
-        ...baseJob,
-        tool: { name: 'naabu', type: WorkerType.BUILT_IN, categories: [] },
-        category: ToolCategory.PORTS_SCANNER,
-      });
-      mockStorageService.readJsonFile.mockResolvedValue({
-        error: true,
-        raw: 'no valid ipv4 or ipv6 targets were found',
-      });
       await processor.process(baseBullJob);
 
       expect(mockEvents.emitAsync).toHaveBeenCalledTimes(1);

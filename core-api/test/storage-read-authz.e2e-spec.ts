@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import type { App } from 'supertest/types';
 import type { DataSource } from 'typeorm';
+import { DataAdapterService } from '../src/modules/data-adapter/data-adapter.service';
+import type { Job } from '../src/modules/jobs-registry/entities/job.entity';
 import { StorageService } from '../src/modules/storage/storage.service';
 import { closeTestApp, createTestApp, type TestApp } from './helpers/app';
 import {
@@ -72,8 +74,8 @@ describe('Storage presign + public-read matrix (e2e)', () => {
   async function seedScreenshotChain(
     workspaceId: string,
     hostname: string,
-    screenshotPath: string,
-  ): Promise<void> {
+    screenshotPath: string | null,
+  ): Promise<string> {
     const targetId = randomUUID();
     await dataSource.query(
       `INSERT INTO targets (id, value, "workspaceId") VALUES ($1, $2, $3)`,
@@ -84,10 +86,12 @@ describe('Storage presign + public-read matrix (e2e)', () => {
       `INSERT INTO assets (id, value, "targetId") VALUES ($1, $2, $3)`,
       [assetId, hostname, targetId],
     );
+    const serviceId = randomUUID();
     await dataSource.query(
       `INSERT INTO asset_services (id, value, port, "assetId", "screenshotPath") VALUES ($1, $2, $3, $4, $5)`,
-      [randomUUID(), hostname, 443, assetId, screenshotPath],
+      [serviceId, hostname, 443, assetId, screenshotPath],
     );
+    return serviceId;
   }
 
   /** Presigns over the API and fetches the issued URL like a browser would. */
@@ -227,6 +231,33 @@ describe('Storage presign + public-read matrix (e2e)', () => {
       expect(Buffer.from(await fetched.arrayBuffer()).equals(png)).toBe(true);
     });
 
+    // Screenshot keys end in `.png` but the connector sends JPEG: the stored
+    // Content-Type follows the bytes and the client URL does not override it.
+    it('serves a JPEG screenshot stored by the data adapter as image/jpeg', async () => {
+      const host = `e2e-read-authz-jpeg-${randomUUID()}.example.com`;
+      const serviceId = await seedScreenshotChain(workspaceAId, host, null);
+      // One object per asset service, named after what the bytes are
+      const key = `${serviceId}.jpg`;
+      const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+
+      await app.app.get(DataAdapterService, { strict: false }).screenshot({
+        data: { screenshot: jpeg.toString('base64'), url: `https://${host}` },
+        job: { asset: { value: host }, assetServiceId: serviceId } as unknown as Job,
+      });
+      uploaded.push({ key, bucket: 'screenshot' });
+
+      const [{ screenshotPath }] = await dataSource.query<Array<{ screenshotPath: string }>>(
+        'SELECT "screenshotPath" FROM asset_services WHERE id = $1',
+        [serviceId],
+      );
+      expect(screenshotPath).toBe(`screenshot/${key}`);
+      const { url } = await storage.getClientUrlForPath(screenshotPath);
+      const fetched = await fetch(url);
+      expect(fetched.status).toBe(200);
+      expect(fetched.headers.get('content-type')).toBe('image/jpeg');
+      expect(Buffer.from(await fetched.arrayBuffer()).equals(jpeg)).toBe(true);
+    });
+
     it('rejects a foreign-workspace presign of the screenshot with 403', async () => {
       await request(server)
         .get('/api/storage/presign/download')
@@ -331,8 +362,11 @@ describe('Storage presign + public-read matrix (e2e)', () => {
       });
       expect(put.status).toBe(403);
 
-      // A denied write must leave no object behind: a missing public key 404s.
-      const missing = await fetch(`${storageOrigin}/system/${probeKey}`);
+      // A denied write must leave no object behind. Read it back through a
+      // presigned URL: signed, it gets NoSuchKey (404) from every RustFS
+      // version, whereas an anonymous read of a missing key is 404 on 1.0.x but
+      // 403 on 1.1.0 (no ListBucket, so the store hides whether it exists).
+      const missing = await fetchPresigned('system', probeKey, userA.cookie);
       expect(missing.status).toBe(404);
     });
 

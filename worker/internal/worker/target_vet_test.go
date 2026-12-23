@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -103,20 +102,17 @@ func TestVetDirectTargetsOffOnSelfHostedWorker(t *testing.T) {
 func TestJobDirectTargets(t *testing.T) {
 	withSharedWorker(t, nil)
 	inputs := map[string]any{"target": "10.0.0.9"}
-	if got := jobDirectTargets("a.example", "img", false, "", inputs); got != nil {
+	if got := jobDirectTargets("a.example", "img", false, inputs); got != nil {
 		t.Fatalf("proxied connector = %v, want nothing to vet", got)
 	}
-	if got := jobDirectTargets("a.example", "img", true, "", inputs); len(got) != 2 {
+	if got := jobDirectTargets("a.example", "img", true, inputs); len(got) != 2 {
 		t.Fatalf("direct connector = %v, want asset and input target", got)
 	}
-	if got := jobDirectTargets("a.example", "", false, "screenshot https://a.example", nil); got != nil {
-		t.Fatalf("screenshot = %v, want nothing to vet (own proxy)", got)
-	}
-	if got := jobDirectTargets("a.example", "", false, "nmap a.example", nil); len(got) != 1 {
-		t.Fatalf("built-in command = %v, want the asset", got)
+	if got := jobDirectTargets("a.example", "", true, nil); got != nil {
+		t.Fatalf("job without an image = %v, want nothing (it is refused later)", got)
 	}
 	connectorsProxied.Store(false)
-	if got := jobDirectTargets("a.example", "img", false, "", nil); len(got) != 1 {
+	if got := jobDirectTargets("a.example", "img", false, nil); len(got) != 1 {
 		t.Fatalf("connector without an egress proxy = %v, want the asset", got)
 	}
 }
@@ -137,46 +133,5 @@ func TestVetDirectTargetsReturnsTheAddressesToPin(t *testing.T) {
 	want := []string{"example.com:93.184.215.14", "example.com:2606:2800:21f:cb07:6820:80da:af6b:8b2c"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("extra hosts = %v, want %v", got, want)
-	}
-}
-
-func TestPinBuiltinCommand(t *testing.T) {
-	withSharedWorker(t, nil)
-	pinned := []vettedTarget{{host: "a.example", name: "a.example", addrs: []netip.Addr{netip.MustParseAddr("93.184.215.14")}}}
-
-	cmd := "naabu -host a.example -silent -sr -r 1.1.1.1"
-	if msg, release := pinBuiltinCommand(&cmd, pinned); msg != "" {
-		t.Fatalf("naabu refused: %s", msg)
-	} else {
-		release()
-	}
-	if cmd != "naabu -host 93.184.215.14 -silent -sr -r 1.1.1.1" {
-		t.Fatalf("naabu = %q, want the vetted IP in place of the name", cmd)
-	}
-
-	cmd = "httpx -duc -u a.example:443 -silent"
-	msg, release := pinBuiltinCommand(&cmd, pinned)
-	if msg != "" || !strings.Contains(cmd, " -http-proxy http://127.0.0.1:") {
-		t.Fatalf("httpx = %q (%s), want the public-only proxy", cmd, msg)
-	}
-	release()
-
-	cmd = "(echo a.example && subfinder -duc -d a.example) | dnsx -duc -a"
-	if msg, _ := pinBuiltinCommand(&cmd, pinned); msg != "" || strings.Contains(cmd, "93.184") {
-		t.Fatalf("subfinder = %q (%s), want it unchanged", cmd, msg)
-	}
-
-	cmd = "othertool a.example"
-	if msg, _ := pinBuiltinCommand(&cmd, pinned); msg == "" {
-		t.Fatal("an unknown tool with a resolved name target passed, want refused")
-	}
-	if msg, _ := pinBuiltinCommand(&cmd, nil); msg != "" {
-		t.Fatalf("an unknown tool with a literal target refused: %s", msg)
-	}
-
-	directTargetsPublicOnly = false
-	cmd = "naabu -host a.example -silent"
-	if msg, _ := pinBuiltinCommand(&cmd, pinned); msg != "" || cmd != "naabu -host a.example -silent" {
-		t.Fatalf("self-hosted worker changed the command: %q (%s)", cmd, msg)
 	}
 }

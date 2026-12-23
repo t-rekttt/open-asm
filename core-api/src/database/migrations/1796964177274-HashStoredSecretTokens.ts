@@ -29,21 +29,25 @@ export class HashStoredSecretTokens1796964177274 implements MigrationInterface {
       `UPDATE "workers" SET "token" = encode(sha256(convert_to("token", 'UTF8')), 'hex') WHERE "token" IS NOT NULL AND "token" !~ '^[0-9a-f]{64}$'`,
     );
 
-    await queryRunner.query(
-      `ALTER TABLE "api_keys" ADD "keyHash" character varying(64)`,
-    );
-    await queryRunner.query(
-      `UPDATE "api_keys" SET "keyHash" = encode(sha256(convert_to("key", 'UTF8')), 'hex')`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "api_keys" ALTER COLUMN "keyHash" SET NOT NULL`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "api_keys" ADD CONSTRAINT "UQ_df3b25181df0b4b59bd93f16e10" UNIQUE ("keyHash")`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "api_keys" DROP CONSTRAINT IF EXISTS "UQ_e42cf55faeafdcce01a82d24849"`,
-    );
+    // Missing once RebuildApiKeys1797418688076 has run, on a database that
+    // comes from upstream: those keys are hashed already
+    if (await queryRunner.hasColumn('api_keys', 'key')) {
+      await queryRunner.query(
+        `ALTER TABLE "api_keys" ADD "keyHash" character varying(64)`,
+      );
+      await queryRunner.query(
+        `UPDATE "api_keys" SET "keyHash" = encode(sha256(convert_to("key", 'UTF8')), 'hex')`,
+      );
+      await queryRunner.query(
+        `ALTER TABLE "api_keys" ALTER COLUMN "keyHash" SET NOT NULL`,
+      );
+      await queryRunner.query(
+        `ALTER TABLE "api_keys" ADD CONSTRAINT "UQ_df3b25181df0b4b59bd93f16e10" UNIQUE ("keyHash")`,
+      );
+      await queryRunner.query(
+        `ALTER TABLE "api_keys" DROP CONSTRAINT IF EXISTS "UQ_e42cf55faeafdcce01a82d24849"`,
+      );
+    }
 
     await queryRunner.query(`
       DO $$

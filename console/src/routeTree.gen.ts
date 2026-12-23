@@ -30,6 +30,7 @@ import { Route as SettingsTabRouteImport } from './routes/settings/$tab'
 import { Route as AuthedAgentsCreateRouteImport } from './routes/_authed/agents/create'
 import { Route as AuthedAistudioIndexRouteImport } from './routes/_authed/aistudio/index'
 import { Route as AuthedAistudioAgentsRouteImport } from './routes/_authed/aistudio/agents'
+import { Route as AuthedAistudioConnectAgentsRouteImport } from './routes/_authed/aistudio/connect-agents'
 import { Route as AuthedAistudioConnectorsRouteImport } from './routes/_authed/aistudio/connectors'
 import { Route as AuthedAistudioUsageRouteImport } from './routes/_authed/aistudio/usage'
 import { Route as AuthedAssetsIndexRouteImport } from './routes/_authed/assets/index'
@@ -50,6 +51,7 @@ import { Route as AuthedToolsIndexRouteImport } from './routes/_authed/tools/ind
 import { Route as AuthedToolsIdRouteImport } from './routes/_authed/tools/$id'
 import { Route as AuthedVulnerabilitiesIndexRouteImport } from './routes/_authed/vulnerabilities/index'
 import { Route as AuthedVulnerabilitiesIdRouteImport } from './routes/_authed/vulnerabilities/$id'
+import { Route as AuthedVulnerabilitiesCreateRouteImport } from './routes/_authed/vulnerabilities/create'
 import { Route as AuthedWorkersIndexRouteImport } from './routes/_authed/workers/index'
 import { Route as AuthedWorkersIdRouteImport } from './routes/_authed/workers/$id'
 import { Route as AuthedWorkspacesIndexRouteImport } from './routes/_authed/workspaces/index'
@@ -180,6 +182,12 @@ const AuthedAistudioAgentsRoute = AuthedAistudioAgentsRouteImport.update({
   path: '/aistudio/agents',
   getParentRoute: () => AuthedRoute,
 } as any)
+const AuthedAistudioConnectAgentsRoute =
+  AuthedAistudioConnectAgentsRouteImport.update({
+    id: '/aistudio/connect-agents',
+    path: '/aistudio/connect-agents',
+    getParentRoute: () => AuthedRoute,
+  } as any)
 const AuthedAistudioConnectorsRoute =
   AuthedAistudioConnectorsRouteImport.update({
     id: '/aistudio/connectors',
@@ -286,6 +294,12 @@ const AuthedVulnerabilitiesIdRoute = AuthedVulnerabilitiesIdRouteImport.update({
   path: '/vulnerabilities/$id',
   getParentRoute: () => AuthedRoute,
 } as any)
+const AuthedVulnerabilitiesCreateRoute =
+  AuthedVulnerabilitiesCreateRouteImport.update({
+    id: '/vulnerabilities/create',
+    path: '/vulnerabilities/create',
+    getParentRoute: () => AuthedRoute,
+  } as any)
 const AuthedWorkersIndexRoute = AuthedWorkersIndexRouteImport.update({
   id: '/workers/',
   path: '/workers/',
@@ -437,6 +451,7 @@ export interface FileRoutesByFullPath {
   '/settings/': typeof SettingsIndexRoute
   '/agents/create': typeof AuthedAgentsCreateRoute
   '/aistudio/agents': typeof AuthedAistudioAgentsRoute
+  '/aistudio/connect-agents': typeof AuthedAistudioConnectAgentsRoute
   '/aistudio/connectors': typeof AuthedAistudioConnectorsRoute
   '/aistudio/usage': typeof AuthedAistudioUsageRoute
   '/internal-networks/$id': typeof AuthedInternalNetworksIdRoute
@@ -447,6 +462,7 @@ export interface FileRoutesByFullPath {
   '/targets/start-discovery': typeof AuthedTargetsStartDiscoveryRoute
   '/tools/$id': typeof AuthedToolsIdRoute
   '/vulnerabilities/$id': typeof AuthedVulnerabilitiesIdRoute
+  '/vulnerabilities/create': typeof AuthedVulnerabilitiesCreateRoute
   '/workers/$id': typeof AuthedWorkersIdRoute
   '/workspaces/create': typeof AuthedWorkspacesCreateRoute
   '/admin/users/$id': typeof AdminUsersIdRoute
@@ -502,6 +518,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsIndexRoute
   '/agents/create': typeof AuthedAgentsCreateRoute
   '/aistudio/agents': typeof AuthedAistudioAgentsRoute
+  '/aistudio/connect-agents': typeof AuthedAistudioConnectAgentsRoute
   '/aistudio/connectors': typeof AuthedAistudioConnectorsRoute
   '/aistudio/usage': typeof AuthedAistudioUsageRoute
   '/internal-networks/$id': typeof AuthedInternalNetworksIdRoute
@@ -512,6 +529,7 @@ export interface FileRoutesByTo {
   '/targets/start-discovery': typeof AuthedTargetsStartDiscoveryRoute
   '/tools/$id': typeof AuthedToolsIdRoute
   '/vulnerabilities/$id': typeof AuthedVulnerabilitiesIdRoute
+  '/vulnerabilities/create': typeof AuthedVulnerabilitiesCreateRoute
   '/workers/$id': typeof AuthedWorkersIdRoute
   '/workspaces/create': typeof AuthedWorkspacesCreateRoute
   '/admin/users/$id': typeof AdminUsersIdRoute
@@ -571,6 +589,7 @@ export interface FileRoutesById {
   '/settings/': typeof SettingsIndexRoute
   '/_authed/agents/create': typeof AuthedAgentsCreateRoute
   '/_authed/aistudio/agents': typeof AuthedAistudioAgentsRoute
+  '/_authed/aistudio/connect-agents': typeof AuthedAistudioConnectAgentsRoute
   '/_authed/aistudio/connectors': typeof AuthedAistudioConnectorsRoute
   '/_authed/aistudio/usage': typeof AuthedAistudioUsageRoute
   '/_authed/internal-networks/$id': typeof AuthedInternalNetworksIdRoute
@@ -581,6 +600,7 @@ export interface FileRoutesById {
   '/_authed/targets/start-discovery': typeof AuthedTargetsStartDiscoveryRoute
   '/_authed/tools/$id': typeof AuthedToolsIdRoute
   '/_authed/vulnerabilities/$id': typeof AuthedVulnerabilitiesIdRoute
+  '/_authed/vulnerabilities/create': typeof AuthedVulnerabilitiesCreateRoute
   '/_authed/workers/$id': typeof AuthedWorkersIdRoute
   '/_authed/workspaces/create': typeof AuthedWorkspacesCreateRoute
   '/admin/users/$id': typeof AdminUsersIdRoute
@@ -640,6 +660,7 @@ export interface FileRouteTypes {
     | '/settings/'
     | '/agents/create'
     | '/aistudio/agents'
+    | '/aistudio/connect-agents'
     | '/aistudio/connectors'
     | '/aistudio/usage'
     | '/internal-networks/$id'
@@ -650,6 +671,7 @@ export interface FileRouteTypes {
     | '/targets/start-discovery'
     | '/tools/$id'
     | '/vulnerabilities/$id'
+    | '/vulnerabilities/create'
     | '/workers/$id'
     | '/workspaces/create'
     | '/admin/users/$id'
@@ -705,6 +727,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/agents/create'
     | '/aistudio/agents'
+    | '/aistudio/connect-agents'
     | '/aistudio/connectors'
     | '/aistudio/usage'
     | '/internal-networks/$id'
@@ -715,6 +738,7 @@ export interface FileRouteTypes {
     | '/targets/start-discovery'
     | '/tools/$id'
     | '/vulnerabilities/$id'
+    | '/vulnerabilities/create'
     | '/workers/$id'
     | '/workspaces/create'
     | '/admin/users/$id'
@@ -773,6 +797,7 @@ export interface FileRouteTypes {
     | '/settings/'
     | '/_authed/agents/create'
     | '/_authed/aistudio/agents'
+    | '/_authed/aistudio/connect-agents'
     | '/_authed/aistudio/connectors'
     | '/_authed/aistudio/usage'
     | '/_authed/internal-networks/$id'
@@ -783,6 +808,7 @@ export interface FileRouteTypes {
     | '/_authed/targets/start-discovery'
     | '/_authed/tools/$id'
     | '/_authed/vulnerabilities/$id'
+    | '/_authed/vulnerabilities/create'
     | '/_authed/workers/$id'
     | '/_authed/workspaces/create'
     | '/admin/users/$id'
@@ -981,6 +1007,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedAistudioAgentsRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/_authed/aistudio/connect-agents': {
+      id: '/_authed/aistudio/connect-agents'
+      path: '/aistudio/connect-agents'
+      fullPath: '/aistudio/connect-agents'
+      preLoaderRoute: typeof AuthedAistudioConnectAgentsRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/_authed/aistudio/connectors': {
       id: '/_authed/aistudio/connectors'
       path: '/aistudio/connectors'
@@ -1119,6 +1152,13 @@ declare module '@tanstack/react-router' {
       path: '/vulnerabilities/$id'
       fullPath: '/vulnerabilities/$id'
       preLoaderRoute: typeof AuthedVulnerabilitiesIdRouteImport
+      parentRoute: typeof AuthedRoute
+    }
+    '/_authed/vulnerabilities/create': {
+      id: '/_authed/vulnerabilities/create'
+      path: '/vulnerabilities/create'
+      fullPath: '/vulnerabilities/create'
+      preLoaderRoute: typeof AuthedVulnerabilitiesCreateRouteImport
       parentRoute: typeof AuthedRoute
     }
     '/_authed/workers/': {
@@ -1305,6 +1345,7 @@ interface AuthedRouteChildren {
   AuthedIndexRoute: typeof AuthedIndexRoute
   AuthedAgentsCreateRoute: typeof AuthedAgentsCreateRoute
   AuthedAistudioAgentsRoute: typeof AuthedAistudioAgentsRoute
+  AuthedAistudioConnectAgentsRoute: typeof AuthedAistudioConnectAgentsRoute
   AuthedAistudioConnectorsRoute: typeof AuthedAistudioConnectorsRoute
   AuthedAistudioUsageRoute: typeof AuthedAistudioUsageRoute
   AuthedInternalNetworksIdRoute: typeof AuthedInternalNetworksIdRoute
@@ -1315,6 +1356,7 @@ interface AuthedRouteChildren {
   AuthedTargetsStartDiscoveryRoute: typeof AuthedTargetsStartDiscoveryRoute
   AuthedToolsIdRoute: typeof AuthedToolsIdRoute
   AuthedVulnerabilitiesIdRoute: typeof AuthedVulnerabilitiesIdRoute
+  AuthedVulnerabilitiesCreateRoute: typeof AuthedVulnerabilitiesCreateRoute
   AuthedWorkersIdRoute: typeof AuthedWorkersIdRoute
   AuthedWorkspacesCreateRoute: typeof AuthedWorkspacesCreateRoute
   AuthedAistudioIndexRoute: typeof AuthedAistudioIndexRoute
@@ -1351,6 +1393,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedIndexRoute: AuthedIndexRoute,
   AuthedAgentsCreateRoute: AuthedAgentsCreateRoute,
   AuthedAistudioAgentsRoute: AuthedAistudioAgentsRoute,
+  AuthedAistudioConnectAgentsRoute: AuthedAistudioConnectAgentsRoute,
   AuthedAistudioConnectorsRoute: AuthedAistudioConnectorsRoute,
   AuthedAistudioUsageRoute: AuthedAistudioUsageRoute,
   AuthedInternalNetworksIdRoute: AuthedInternalNetworksIdRoute,
@@ -1361,6 +1404,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedTargetsStartDiscoveryRoute: AuthedTargetsStartDiscoveryRoute,
   AuthedToolsIdRoute: AuthedToolsIdRoute,
   AuthedVulnerabilitiesIdRoute: AuthedVulnerabilitiesIdRoute,
+  AuthedVulnerabilitiesCreateRoute: AuthedVulnerabilitiesCreateRoute,
   AuthedWorkersIdRoute: AuthedWorkersIdRoute,
   AuthedWorkspacesCreateRoute: AuthedWorkspacesCreateRoute,
   AuthedAistudioIndexRoute: AuthedAistudioIndexRoute,

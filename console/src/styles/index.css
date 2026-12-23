@@ -1,6 +1,5 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
-@import 'leaflet/dist/leaflet.css';
 @import './theme.css';
 
 @custom-variant dark (&:is(.dark *));
@@ -76,6 +75,8 @@
   }
   html {
     @apply overflow-x-hidden;
+    /* Keep the gutter when a page grows/shrinks past the viewport (filters changing row count). */
+    scrollbar-gutter: stable;
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -242,11 +243,14 @@
  */
 .dark :is(
     [data-markdown] div:has(> table),
-    [data-markdown] [data-slot='code-block'],
-    [data-streamdown='table-wrapper'],
-    [data-streamdown='code-block']
+    [data-streamdown='table-wrapper']
   ) {
   background-color: var(--card-surface);
+  border-color: transparent;
+}
+/* Code keeps its own darker fill (--code), so it stands out inside a card too. */
+.dark :is([data-markdown] [data-slot='code-block'], [data-streamdown='code-block']) {
+  background-color: var(--code);
   border-color: transparent;
 }
 .dark :is([data-streamdown^='table'], [data-streamdown='code-block-body']) {

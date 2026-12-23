@@ -105,7 +105,7 @@ This command will:
 
 It does **not** create `worker/.env` — copy `worker/.example.env` to `worker/.env` manually and set `WORKER_API_KEY` to the key core-api expects.
 
-Worker scanning tools (nuclei, subfinder, httpx, naabu, dnsx) are **not** installed by any task. The worker downloads them at runtime from the core-api `BuiltinToolRegistry` gRPC into `WORKER_TOOL_PATH` (default `oasm-tools`), caching versions in `.tool_versions.json` there. In Docker, that directory is the shared `worker-tools-cache` volume.
+Scanning tools are not installed by any task. Every tool is a connector: the worker runs it as a container. `subfinder` (with `dnsx`), `httpx`, `naabu` and `screenshot` (Obscura) are preinstalled connectors, so they are available in every workspace. Connector tools need the Docker socket, so a CLI-mode worker (no Docker) runs no scan tool. The worker no longer downloads tool binaries; `WORKER_TOOL_PATH` is only the directory the agent sandbox mounts.
 
 After running `task init`, you can start all services using `task dev` or run them individually as described below.
 
@@ -151,7 +151,7 @@ any other value stops the API at boot. Restart `task api:dev`, or recreate the
 task api:dev
 ```
 
-The API runs on port `6276` with gRPC server on port `16276` and API docs at `/api/docs`.
+The API runs on port `6276` with gRPC server on port `16276` and API docs at `/api/docs` (not served in a deployed API; `/api/platform/docs` documents the routes an API key may call and is always served).
 
 ### Console (Web Interface)
 
@@ -183,9 +183,26 @@ To run workers in app mode (env-driven, the variant used by the Docker image):
 task worker:dev-app
 ```
 
-On first run the worker downloads its scanning tools from core-api into
-`WORKER_TOOL_PATH` (default `oasm-tools`), so core-api and its object storage
-must be reachable.
+The worker downloads no scanning tools. It pulls connector images from ghcr
+(`ghcr.io/oasm-platform/connector-*`), so the Docker daemon must reach ghcr or a
+mirror of it. A node-mode worker pulls the preinstalled connectors' images
+(`subfinder`, `httpx`, `naabu`, `screenshot`) in the background after each join,
+two at a time, skipping images it already has; a failed pull is logged and
+retried at the next join, and a job that needs an image still being pulled pulls
+it itself. Other connector images are pulled on first use. The pull happens
+while the job's container is created, before the connector connect timeout
+starts, so a slow first pull never fails a job with "connector did not connect".
+
+To pull from a mirror (air-gapped installs), set `CONNECTOR_IMAGE_REGISTRY` on
+core-api to the registry host and path holding the mirrored images, e.g.
+`registry.example.com/oasm`. core then hands workers
+`registry.example.com/oasm/connector-httpx:<tag>` instead of
+`ghcr.io/oasm-platform/connector-httpx:<tag>`, for every manifest image under
+`ghcr.io/oasm-platform/`; tags and digests stay as they are and other images are
+untouched. The value has no scheme (`https://` is refused) and its first segment
+must be a registry host (with a dot or a port, `localhost`, or a bracketed IPv6
+address such as `[fd00::1]:5000`): core-api refuses to boot on an invalid one. Keep the image names and tags when mirroring.
+Upgrading an existing install: see [docs/upgrading.md](docs/upgrading.md).
 
 ## Database Setup
 
@@ -389,6 +406,15 @@ task proto
 This installs the `protoc-gen-go` / `protoc-gen-go-grpc` plugins and writes Go
 stubs into `worker/internal/gen/`.
 
+`worker/internal/proto/connector.proto` is a copy of
+`sdk/proto/connector.proto` in oasm-connectors; change both together.
+`scripts/check-connector-proto.sh` (CI: `check-connector-proto.yml`, on PRs and
+weekly) fails when their messages, fields, numbers or types differ. It compares
+against oasm-connectors `main`, so merge the SDK change first: a PR here that
+changes the proto stays red until the matching SDK change is on `main`. Run
+`scripts/check-connector-proto.sh <path to your SDK checkout>/sdk/proto/connector.proto`
+to check a pair of unmerged changes locally.
+
 ### Connector Catalog Sync
 
 Scanning connectors are versioned Docker images maintained in the separate
@@ -403,6 +429,11 @@ This writes `core-api/resources/connectors/manifest.json`, which core-api reads
 to resolve connector images and input schemas. Set
 `MANIFEST_PATH=<path>/manifest.json` to sync from a local `oasm-connectors`
 checkout instead of the `main` branch.
+
+`task check-connector-images` checks that every image in that manifest can be
+pulled anonymously, as workers pull it. CI runs it on pull requests that change
+the manifest and before `build-release` builds images, so publish a connector's
+image in `oasm-connectors` before syncing a manifest that points at it.
 
 ## Presigned Direct Storage Access
 
@@ -444,9 +475,8 @@ storage.
 `getClientUrlForPath` (`storage.service.ts:535`) splits every read into two
 cases. No client URL is ever persisted: the DB holds the raw `bucket/key`
 (`screenshot/screenshot/...` in `asset_services.screenshotPath`,
-`system/<file>` in the system-config row, `<templateId>.yaml` for templates),
-and Redis holds the raw `cached-static/...` path under `icon:v2:` /
-`technology:` keys. The URL is derived per response and thrown away.
+`system/<file>` in the system-config row, `<templateId>.yaml` for templates).
+The URL is derived per response and thrown away.
 
 - **Public-read.** Buckets in `PUBLIC_READ_BUCKETS` (`storage.service.ts:38`):
   `system`, `cached-static`. When the boot policy flag for that bucket is set
@@ -483,10 +513,9 @@ Consumers: system-configs `getConfig` resolves the raw logo path to `{ url }`
 (`core-api/src/modules/admin/system-configs/system-configs.service.ts:49`) and
 deletes by the raw path from `getRawLogoPath`, never by splitting a signed
 URL; assets list/detail resolve `screenshotPath` the same way
-(`core-api/src/modules/assets/assets.service.ts:354,495`); the
-technology-forwarder caches the raw `cached-static/...` path under `icon:v2:`
-and emits the resolved `iconUrl`
-(`core-api/src/modules/technology/technology-forwarder.service.ts:577,593`).
+(`core-api/src/modules/assets/assets.service.ts:354,495`). Technology icons do
+not go through storage: they are static files under
+`/api/static/technologies/`.
 The login page reads the presign TTL from
 `GetMetadataDto.storagePresignTtlSeconds`
 (`core-api/src/modules/root/dto/root.dto.ts:23`, served by

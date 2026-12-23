@@ -36,6 +36,64 @@ func TestJoinSendsThePersistedEncryptionPublicKey(t *testing.T) {
 	}
 }
 
+// This build sends subdomains/http_probe items as structured connector data;
+// core gives those jobs only to workers that say so on Join.
+func TestJoinAdvertisesStructuredConnectorData(t *testing.T) {
+	srv := newTestServerWithLogger(t, &recordingLogger{})
+	var sent *bool
+	srv.workersSrv.joinFn = func(_ context.Context, req *workers.JoinRequest) (*workers.JoinResponse, error) {
+		sent = req.StructuredConnectorData
+		return &workers.JoinResponse{WorkerId: "w-1", WorkerToken: "tok-1"}, nil
+	}
+
+	if err := srv.client.Join(context.Background()); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if sent == nil || !*sent {
+		t.Fatalf("JoinRequest.StructuredConnectorData = %v, want true", sent)
+	}
+}
+
+// This build takes a single-data connector result (a screenshot) from the
+// last finding's Data; core gives screenshot connector jobs only to workers
+// that say so on Join.
+func TestJoinAdvertisesSingleDataFromFindings(t *testing.T) {
+	srv := newTestServerWithLogger(t, &recordingLogger{})
+	var sent *bool
+	srv.workersSrv.joinFn = func(_ context.Context, req *workers.JoinRequest) (*workers.JoinResponse, error) {
+		sent = req.SingleDataFromFindings
+		return &workers.JoinResponse{WorkerId: "w-1", WorkerToken: "tok-1"}, nil
+	}
+
+	if err := srv.client.Join(context.Background()); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if sent == nil || !*sent {
+		t.Fatalf("JoinRequest.SingleDataFromFindings = %v, want true", sent)
+	}
+}
+
+// Core sends BROWSER_CALL events only to workers that say on Join they can
+// run Obscura session containers; the flag follows SetObscuraBrowser.
+func TestJoinAdvertisesObscuraBrowser(t *testing.T) {
+	for _, capable := range []bool{true, false} {
+		srv := newTestServerWithLogger(t, &recordingLogger{})
+		var sent *bool
+		srv.workersSrv.joinFn = func(_ context.Context, req *workers.JoinRequest) (*workers.JoinResponse, error) {
+			sent = req.ObscuraBrowser
+			return &workers.JoinResponse{WorkerId: "w-1", WorkerToken: "tok-1"}, nil
+		}
+		srv.client.SetObscuraBrowser(capable)
+
+		if err := srv.client.Join(context.Background()); err != nil {
+			t.Fatalf("Join: %v", err)
+		}
+		if sent == nil || *sent != capable {
+			t.Fatalf("capable=%t: JoinRequest.ObscuraBrowser = %v", capable, sent)
+		}
+	}
+}
+
 // Core overwrites the worker's upstream capability on every Join, so the
 // flag is always sent, false included.
 func TestJoinSendsUpstreamCapability(t *testing.T) {

@@ -1,5 +1,6 @@
 import { isIpOrCidr } from '@/common/utils/ip-range.util';
 import { z } from 'zod';
+import { connectorImageRegistryProblem } from './connector-image-registry';
 import { parseTrustedProxies } from './trusted-proxies';
 
 /** An empty value means unset, as `example.env` leaves optional variables. */
@@ -24,6 +25,15 @@ const boolean = z.enum(['true', 'false'], { error: 'must be true or false' });
 
 const nonNegativeInt = z.string().regex(/^\d+$/, 'must be a whole number');
 
+/** A whole number between `min` and `max`, written in digits only. */
+const integerBetween = (min: number, max: number) =>
+  z
+    .string()
+    .regex(/^\d+$/, 'must be a whole number')
+    .refine((value) => Number(value) >= min && Number(value) <= max, {
+      message: `must be between ${min} and ${max}`,
+    });
+
 const ipList = z.string().superRefine((value, ctx) => {
   const invalid = parseTrustedProxies(value).filter((entry) => !isIpOrCidr(entry));
   if (invalid.length > 0) {
@@ -32,6 +42,11 @@ const ipList = z.string().superRefine((value, ctx) => {
       message: `must list IPs or CIDR ranges, not ${invalid.join(', ')}`,
     });
   }
+});
+
+const imageRegistry = z.string().superRefine((value, ctx) => {
+  const problem = connectorImageRegistryProblem(value);
+  if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
 });
 
 /**
@@ -54,8 +69,30 @@ const envSchema = z
     AUTH_RATE_LIMIT_DISABLED: optional(boolean),
     API_RATE_LIMIT_MAX: optional(nonNegativeInt),
     API_RATE_LIMIT_WINDOW_SECONDS: optional(nonNegativeInt),
+    GEOIP_ENRICHMENT_ENABLED: optional(boolean),
+    GEOIP_REFRESH_DAYS: optional(integerBetween(1, 365)),
+    GEOIP_REFRESH_JITTER_HOURS: optional(integerBetween(0, 168)),
+    GEOIP_BATCH_SIZE: optional(integerBetween(1, 100)),
+    GEOIP_MAX_LOOKUPS_PER_RUN: optional(integerBetween(100, 100_000)),
+    GEO_IP_TIMEOUT_MS: optional(integerBetween(500, 60_000)),
+    LIST_QUERY_TIMEOUT_MS: optional(integerBetween(1, 600_000)),
+    CONNECTOR_IMAGE_REGISTRY: optional(imageRegistry),
   })
-  .passthrough();
+  .passthrough()
+  .superRefine((env, ctx) => {
+    // The jitter subtracts from the refresh period: it must stay shorter. The
+    // period defaults to 15 days (ip-geolocation.config.ts).
+    const jitterHours = env.GEOIP_REFRESH_JITTER_HOURS;
+    if (jitterHours === undefined) return;
+    const refreshDays = env.GEOIP_REFRESH_DAYS === undefined ? 15 : Number(env.GEOIP_REFRESH_DAYS);
+    if (Number(jitterHours) >= refreshDays * 24) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['GEOIP_REFRESH_JITTER_HOURS'],
+        message: 'must be shorter than GEOIP_REFRESH_DAYS',
+      });
+    }
+  });
 
 /**
  * `ConfigModule` validator: refuses to boot on a malformed value, naming every

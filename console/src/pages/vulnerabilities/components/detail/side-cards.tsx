@@ -4,16 +4,17 @@ import {
   DISMISS_REASON_LABELS,
   labelOf,
 } from '@/components/vulnerabilities/lifecycle';
+import { quoteValue } from '@/components/filter-bar/query-language';
 import { useT } from '@/lib/i18n-dictionary';
 import type {
   VulnerabilityDetailDto,
   VulnerabilitySourceDetailDto,
   VulnerabilityTimelineEventDto,
 } from '@/services/apis/gen/queries';
+import { formatDate } from '@/lib/date-locale';
 import { cn } from '@/lib/utils';
 import { parseCVSS } from '@/utils/cvssVectorParser';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { format } from 'date-fns';
 import { ToolLogo } from '@/components/ui/tool-logo';
 import { Bot, Tag, User } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -21,12 +22,12 @@ import { SideCard } from '../../../issues/components/detail-blocks';
 import { cweHref, IdGroup } from './overview-content';
 import { ConversationLink, RunLink } from './links';
 
-const fmt = (d?: string | null) =>
-  d ? format(new Date(d), 'dd MMM yyyy') : '—';
+/** Locale-aware day; a missing or malformed date reads as a dash instead of throwing. */
+const fmt = (d?: string | null) => formatDate(d, 'dd MMM yyyy');
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3">
+    <div className="flex items-start justify-between gap-4">
       <span className="shrink-0 text-muted-foreground first-letter:uppercase">
         {label}
       </span>
@@ -156,6 +157,25 @@ function ToolLink({
   );
 }
 
+/** The API key a REST/MCP source came with (its owner is `createdBy`) and the caller's reference. */
+function IntakeRefs({ source }: { source: VulnerabilitySourceDetailDto }) {
+  const t = useT();
+  return (
+    <>
+      {source.apiKey && (
+        <span className="text-xs text-muted-foreground">
+          {t('vulnerabilities.side.viaApiKey', { name: source.apiKey.name })}
+        </span>
+      )}
+      {source.externalRef && (
+        <span className="truncate text-xs text-muted-foreground" title={source.externalRef}>
+          {t('vulnerabilities.side.externalRef', { ref: source.externalRef })}
+        </span>
+      )}
+    </>
+  );
+}
+
 function SourceRow({
   source,
   aiVerified,
@@ -202,14 +222,40 @@ function SourceRow({
       </li>
     );
   }
+  if (source.kind === 'external_agent') {
+    return (
+      <li className="flex items-center gap-3" data-source-kind="external_agent">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-violet-500/10 text-violet-600 dark:text-violet-300">
+          <Bot className="size-4" />
+        </span>
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-medium">
+            {t('vulnerabilities.side.externalAgent', {
+              name: source.clientName ?? t('vulnerabilities.side.mcpClient'),
+            })}
+          </span>
+          <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            {fmt(source.createdAt)}
+            {source.createdBy && (
+              <span>
+                {t('vulnerabilities.side.runBy', { name: source.createdBy.name })}
+              </span>
+            )}
+            <IntakeRefs source={source} />
+          </span>
+        </span>
+      </li>
+    );
+  }
   if (source.kind === 'user') {
     return (
-      <li className="flex items-center gap-1.5" data-source-kind="user">
+      <li className="flex flex-wrap items-center gap-1.5" data-source-kind="user">
         <User className="size-3.5" />
         {t('vulnerabilities.side.addedBy', {
           name: source.createdBy?.name ?? t('vulnerabilities.side.aMember'),
         })}{' '}
         {fmt(source.createdAt)}
+        <IntakeRefs source={source} />
       </li>
     );
   }
@@ -318,7 +364,10 @@ export function ClassificationCard({ data }: { data: VulnerabilityDetailDto }) {
               variant="outline"
               className="h-6 cursor-pointer gap-1 rounded-md font-normal hover:bg-accent"
               onClick={() =>
-                navigate({ to: '/vulnerabilities', search: { tags: tag } })
+                navigate({
+                  to: '/vulnerabilities',
+                  search: { q: `status:open tag:${quoteValue(tag)}` },
+                })
               }
             >
               <Tag className="size-3" /> {tag}

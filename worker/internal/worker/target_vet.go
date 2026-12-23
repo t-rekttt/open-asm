@@ -14,9 +14,8 @@ import (
 	"oasm-worker/internal/egress/netrules"
 )
 
-// directTargetsPublicOnly keeps tools that run outside the egress proxy (the
-// built-in host tools and connectors with manifest egress: direct) on public
-// targets. Set on a shared worker (agent sandbox on), whose network holds
+// directTargetsPublicOnly keeps connectors that run outside the egress proxy
+// (manifest egress: direct) on public targets. Set on a shared worker (agent sandbox on), whose network holds
 // other tenants' services and the cloud metadata endpoint; a self-hosted
 // worker scans its own private ranges on purpose and leaves it off.
 var directTargetsPublicOnly bool
@@ -115,10 +114,9 @@ func allowedDirectRange(p netip.Prefix) bool {
 }
 
 // vettedTarget is a target name and the public addresses it resolved to when
-// it was checked. The tool is pinned to them (pinTargets) so it cannot resolve
+// it was checked. The container is pinned to them (extraHostsFor) so the tool cannot resolve
 // the name again to a different, private, address.
 type vettedTarget struct {
-	host  string // as the target gave it
 	name  string // lowercased, without a trailing dot
 	addrs []netip.Addr
 }
@@ -167,7 +165,7 @@ func vetDirectTarget(ctx context.Context, value string) (string, *vettedTarget) 
 	if len(addrs) == 0 {
 		return "", nil
 	}
-	return "", &vettedTarget{host: host, name: name, addrs: addrs}
+	return "", &vettedTarget{name: name, addrs: addrs}
 }
 
 // vetDirectTargets checks each value with vetDirectTarget when the worker is
@@ -207,15 +205,12 @@ func extraHostsFor(pinned []vettedTarget) []string {
 	return hosts
 }
 
-// jobDirectTargets lists the targets of a job whose tool runs outside the
-// egress proxy: a built-in host command (screenshots have their own proxy)
-// or a connector with manifest egress: direct. Proxied connectors return
-// nothing, since the egress proxy already vets every address they dial.
-func jobDirectTargets(asset string, image string, directEgress bool, command string, inputs map[string]any) []string {
-	if image != "" && !connectorBypassesProxy(directEgress) {
-		return nil
-	}
-	if image == "" && strings.HasPrefix(command, "screenshot ") {
+// jobDirectTargets lists the targets of a job whose connector runs outside the
+// egress proxy (manifest egress: direct, or the proxy is off). Proxied
+// connectors return nothing, since the egress proxy already vets every address
+// they dial; a job without an image is refused before it runs anything.
+func jobDirectTargets(asset string, image string, directEgress bool, inputs map[string]any) []string {
+	if image == "" || !connectorBypassesProxy(directEgress) {
 		return nil
 	}
 	targets := []string{}
@@ -226,46 +221,4 @@ func jobDirectTargets(asset string, image string, directEgress bool, command str
 		targets = append(targets, t)
 	}
 	return targets
-}
-
-// pinBuiltinCommand keeps a built-in host command on the addresses its target
-// was vetted at, on a shared worker. Host commands share the worker's own
-// /etc/hosts, so each tool is pinned its own way:
-//   - naabu (raw port scan) gets the vetted IP in place of the name;
-//   - httpx (HTTP probe, follows redirects) goes through a proxy that dials
-//     public addresses only, checked on every connection after DNS;
-//   - subfinder | dnsx only sends DNS queries and needs nothing.
-//
-// Any other command with a resolved name target is refused, since nothing
-// would stop it resolving the name again. The returned func releases what the
-// command used and is never nil.
-func pinBuiltinCommand(cmd *string, pinned []vettedTarget) (string, func()) {
-	noop := func() {}
-	if !directTargetsPublicOnly {
-		return "", noop
-	}
-	switch {
-	case strings.HasPrefix(*cmd, "httpx "):
-		proxy, err := newPublicProxy(nil)
-		if err != nil {
-			return fmt.Sprintf("cannot start the public-only proxy for httpx: %v", err), noop
-		}
-		*cmd += " -http-proxy http://" + proxy.addr()
-		return "", proxy.close
-	case strings.HasPrefix(*cmd, "(echo ") && strings.Contains(*cmd, "subfinder "):
-		return "", noop
-	case strings.HasPrefix(*cmd, "naabu "):
-		for _, t := range pinned {
-			old := " -host " + t.host + " "
-			if !strings.Contains(*cmd+" ", old) {
-				return fmt.Sprintf("cannot pin naabu to the vetted address of %s", t.host), noop
-			}
-			*cmd = strings.TrimSuffix(strings.Replace(*cmd+" ", old, " -host "+t.addrs[0].Unmap().String()+" ", 1), " ")
-		}
-		return "", noop
-	}
-	if len(pinned) > 0 {
-		return "this shared worker cannot pin the target address for this built-in tool", noop
-	}
-	return "", noop
 }

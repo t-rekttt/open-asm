@@ -33,6 +33,7 @@ export function buildReportColumns(
     {
       accessorKey: 'fileName',
       header: t('reports.columns.report'),
+      size: 360,
       enableSorting: true,
       cell: ({ row }) => (
         <div className="flex min-w-0 items-center gap-3">
@@ -47,11 +48,12 @@ export function buildReportColumns(
     {
       accessorKey: 'type',
       header: t('reports.columns.type'),
+      size: 160,
       enableSorting: false,
       cell: ({ row }) => {
         const meta = TEMPLATE_META[templateOf(row.original.type)];
         return (
-          <Badge variant="soft" className={cn('rounded-full', meta.tone)}>
+          <Badge tone={meta.tone} shape="pill">
             {t(meta.labelKey)}
           </Badge>
         );
@@ -63,6 +65,7 @@ export function buildReportColumns(
     columns.push({
       accessorKey: 'userId',
       header: t('reports.columns.createdBy'),
+      size: 180,
       enableSorting: false,
       cell: ({ row }) => (
         <span className="truncate text-muted-foreground">
@@ -76,6 +79,7 @@ export function buildReportColumns(
     {
       accessorKey: 'createdAt',
       header: t('reports.columns.created'),
+      size: 140,
       enableSorting: true,
       cell: ({ row }) => (
         <span
@@ -89,6 +93,7 @@ export function buildReportColumns(
     {
       id: 'actions',
       header: '',
+      size: 100,
       enableSorting: false,
       cell: ({ row }) => (
         // Row clicks open the preview, so every action stops its own click.

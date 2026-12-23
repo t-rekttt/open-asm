@@ -1,10 +1,14 @@
+import { hashSecretToken } from '@/common/utils/secret-token.util';
 import {
   JOB_PENDING_EXPIRY_REASON,
   WORKER_TIMEOUT,
 } from '@/common/constants/app.constants';
 import {
+  DataKind,
+  JobPriority,
   JobRunType,
   JobStatus,
+  ToolCategory,
   WorkerScope,
   WorkerType,
 } from '@/common/enums/enum';
@@ -33,6 +37,15 @@ import { randomUUID } from 'crypto';
 import { In, type DataSource } from 'typeorm';
 import { closeTestApp, createTestApp } from './helpers/app';
 import { createUserWithWorkspace } from './helpers/workspace';
+import { removeConnectorWorkers, seedConnectorWorker } from './helpers/workers';
+
+// No tool is built in; the app under test reads this spec's test-only list.
+let mockBuiltInTools: Tool[] = [];
+jest.mock('@/modules/tools/tools-provider/built-in-tools', () => ({
+  get builtInTools() {
+    return mockBuiltInTools;
+  },
+}));
 
 /**
  * The job registry's behaviour under load, against the real database: the
@@ -48,7 +61,10 @@ describe('Job registry at scale (e2e)', () => {
   let workspaceId: string;
   let targetId: string;
   let asset: Asset;
-  let subfinder: Tool;
+  // No tool is built in any more (subfinder/httpx/naabu/screenshot are
+  // connectors), but the CLI claim path still needs one that carries a
+  // command: a test-only built-in, registered for this spec only.
+  let builtInTool: Tool;
 
   beforeAll(async () => {
     app = await createTestApp();
@@ -73,9 +89,25 @@ describe('Job registry at scale (e2e)', () => {
       isPrimary: true,
       isEnabled: true,
     });
-    subfinder = await dataSource
-      .getRepository(Tool)
-      .findOneByOrFail({ name: 'subfinder' });
+    builtInTool = await dataSource.getRepository(Tool).save({
+      name: `e2e-host-probe-${randomUUID()}`,
+      categories: [
+        {
+          name: ToolCategory.SCREENSHOT,
+          targetTypes: [TargetType.DOMAIN],
+          inputs: [DataKind.WEB],
+          produces: [],
+        },
+      ],
+      description: 'e2e built-in fixture',
+      version: '1.0.0',
+      command: 'host-probe {{value}}',
+      type: WorkerType.BUILT_IN,
+      isBuiltIn: true,
+      isOfficialSupport: true,
+      priority: JobPriority.MEDIUM,
+    } as Tool);
+    mockBuiltInTools = [builtInTool];
   });
 
   afterEach(async () => {
@@ -85,9 +117,13 @@ describe('Job registry at scale (e2e)', () => {
   });
 
   afterAll(async () => {
+    mockBuiltInTools = [];
     if (targetId) {
       // Cascades to assets and their jobs.
       await dataSource.getRepository(Target).delete({ id: targetId });
+    }
+    if (builtInTool) {
+      await dataSource.getRepository(Tool).delete({ id: builtInTool.id });
     }
     await dataSource
       .getRepository(WorkerInstance)
@@ -95,9 +131,11 @@ describe('Job registry at scale (e2e)', () => {
     await closeTestApp(app?.app);
   });
 
+  /** Stored with the hash of its token, returned with the token a worker holds */
   async function createWorker(): Promise<WorkerInstance> {
-    return dataSource.getRepository(WorkerInstance).save({
-      token: randomUUID(),
+    const token = randomUUID();
+    const worker = await dataSource.getRepository(WorkerInstance).save({
+      token: hashSecretToken(token),
       name: 'e2e-scale-worker',
       type: WorkerType.BUILT_IN,
       scope: WorkerScope.WORKSPACE,
@@ -107,6 +145,7 @@ describe('Job registry at scale (e2e)', () => {
       // is in the server's zone and reads back shifted on a non-UTC host.
       lastSeenAt: new Date(),
     });
+    return { ...worker, token };
   }
 
   async function createPendingJobs(count: number): Promise<Job[]> {
@@ -116,13 +155,13 @@ describe('Job registry at scale (e2e)', () => {
     const base = Date.now();
     const rows = Array.from({ length: count }, (_, i) => ({
       id: randomUUID(),
-      jobName: subfinder.name,
+      jobName: builtInTool.name,
       status: JobStatus.PENDING,
-      category: 'subdomains',
-      command: 'subfinder -d {{value}}',
+      category: 'screenshot',
+      command: 'host-probe {{value}}',
       priority: 4,
       asset: { id: asset.id },
-      tool: { id: subfinder.id },
+      tool: { id: builtInTool.id },
       jobHistory: { id: history.id },
       // Distinct timestamps give the queue a deterministic order.
       createdAt: new Date(base + i),
@@ -135,10 +174,16 @@ describe('Job registry at scale (e2e)', () => {
     const HOSTS = 50_000;
     const createdTargets: string[] = [];
 
+    // naabu is a connector: its jobs need a node-mode worker in the workspace.
+    beforeAll(async () => {
+      await seedConnectorWorker(dataSource, workspaceId);
+    });
+
     afterAll(async () => {
       for (const id of createdTargets) {
         await dataSource.getRepository(Target).delete({ id });
       }
+      await removeConnectorWorkers(dataSource, workspaceId);
     });
 
     /** A domain target with `hosts` enabled assets, inserted in bulk. */
@@ -165,7 +210,9 @@ describe('Job registry at scale (e2e)', () => {
       return target;
     }
 
-    function naabu(): Promise<Tool> {
+    // naabu is a preinstalled connector with host input and no required config,
+    // so a step over hosts creates one job per host.
+    function hostTool(): Promise<Tool> {
       return dataSource.getRepository(Tool).findOneByOrFail({ name: 'naabu' });
     }
 
@@ -176,7 +223,7 @@ describe('Job registry at scale (e2e)', () => {
       // When
       const started = Date.now();
       const jobs = await app.app.get(JobsRegistryService).createNewJob({
-        tool: await naabu(),
+        tool: await hostTool(),
         targetIds: [target.id],
         workspaceId,
         jobName: 'e2e-big-step',
@@ -196,7 +243,7 @@ describe('Job registry at scale (e2e)', () => {
     it('writes the same job row the previous save() did', async () => {
       // Given
       const target = await createTargetWithHosts(1);
-      const tool = await naabu();
+      const tool = await hostTool();
 
       // When
       const [job] = await app.app.get(JobsRegistryService).createNewJob({
@@ -225,11 +272,12 @@ describe('Job registry at scale (e2e)', () => {
         retryCount: 0,
         workerId: null,
         pickJobAt: null,
-        inputs: null,
+        // A connector job carries its host as an input, not as a command line.
+        inputs: { target: `h0.${target.value}` },
         config: null,
         configProfileId: null,
       });
-      expect(row.command).toContain(`h0.${target.value}`);
+      expect(row.command).toBeNull();
       expect(row.asset.targetId).toBe(target.id);
       expect(row.tool.id).toBe(tool.id);
       expect(row.jobHistory.id).toBeTruthy();
@@ -238,7 +286,7 @@ describe('Job registry at scale (e2e)', () => {
     it("leaves no job behind when the caller's transaction rolls back", async () => {
       // Given: a step created on a transaction that is then rolled back
       const target = await createTargetWithHosts(3);
-      const tool = await naabu();
+      const tool = await hostTool();
       const history = await dataSource
         .getRepository(JobHistory)
         .save({ jobHistoryName: 'e2e-rollback' });
@@ -278,7 +326,13 @@ describe('Job registry at scale (e2e)', () => {
     let burstWorkflowId: string | undefined;
     let burstTargetId: string | undefined;
 
+    // The steps run connectors, whose jobs need a node-mode worker.
+    beforeAll(async () => {
+      await seedConnectorWorker(dataSource, workspaceId);
+    });
+
     afterAll(async () => {
+      await removeConnectorWorkers(dataSource, workspaceId);
       if (workflowId) {
         // Cascades to its runs and their jobs.
         await dataSource.getRepository(Workflow).delete({ id: workflowId });
@@ -824,8 +878,8 @@ describe('Job registry at scale (e2e)', () => {
       const worker = await incapableWorker(proxyWorkspaceId);
       const builtIn = await pendingJob(
         proxyAsset,
-        subfinder,
-        'subfinder -d {{value}}',
+        builtInTool,
+        'host-probe {{value}}',
       );
 
       expect(await claim(worker.id)).toEqual([builtIn]);
@@ -844,7 +898,7 @@ describe('Job registry at scale (e2e)', () => {
 
     it('an incapable worker still claims jobs of a workspace without proxies', async () => {
       const worker = await incapableWorker(workspaceId);
-      const builtIn = await pendingJob(asset, subfinder, 'subfinder -d {{value}}');
+      const builtIn = await pendingJob(asset, builtInTool, 'host-probe {{value}}');
       const connectorJob = await pendingJob(asset, connectorTool, null);
 
       expect(await claim(worker.id)).toEqual([builtIn, connectorJob].sort());
@@ -852,10 +906,77 @@ describe('Job registry at scale (e2e)', () => {
 
     it('allowUpstream: false claims nothing of the proxy workspace', async () => {
       const worker = await incapableWorker(proxyWorkspaceId);
-      await pendingJob(proxyAsset, subfinder, 'subfinder -d {{value}}');
+      await pendingJob(proxyAsset, builtInTool, 'host-probe {{value}}');
       await pendingJob(proxyAsset, connectorTool, null);
 
       expect(await claim(worker.id, false)).toEqual([]);
+    });
+  });
+
+  describe('claim of screenshot connector jobs', () => {
+    let screenshotTool: Tool;
+
+    beforeAll(async () => {
+      // ToolSyncService wrote the preinstalled obscura connector (once
+      // `screenshot`) at boot.
+      screenshotTool = await dataSource
+        .getRepository(Tool)
+        .findOneByOrFail({ name: 'obscura', type: WorkerType.CONNECTOR });
+    });
+
+    /** A node-mode worker of the outer workspace (no upstream proxies). */
+    function nodeWorker(singleDataFromFindings: boolean): Promise<WorkerInstance> {
+      return dataSource.getRepository(WorkerInstance).save({
+        token: randomUUID(),
+        name: 'e2e-screenshot-worker',
+        type: WorkerType.BUILT_IN,
+        scope: WorkerScope.WORKSPACE,
+        workspaceId,
+        runMode: 'node',
+        structuredConnectorData: true,
+        singleDataFromFindings,
+        lastSeenAt: new Date(),
+      });
+    }
+
+    async function pendingScreenshotJob(): Promise<string> {
+      const id = randomUUID();
+      await dataSource.getRepository(Job).insert({
+        id,
+        jobName: screenshotTool.name,
+        status: JobStatus.PENDING,
+        category: ToolCategory.SCREENSHOT,
+        command: null,
+        priority: 4,
+        asset: { id: asset.id },
+        tool: { id: screenshotTool.id },
+        inputs: { target: `https://${asset.value}` },
+      } as never);
+      return id;
+    }
+
+    const claim = (workerId: string) =>
+      app.app
+        .get(JobDispatchService)
+        .getNextJobs(workerId, 10)
+        .then((jobs) => jobs.map((job) => job.id));
+
+    // A worker that reads only Result.data would complete it without the image.
+    it('a worker without single data from findings leaves it pending', async () => {
+      const worker = await nodeWorker(false);
+      const job = await pendingScreenshotJob();
+
+      expect(await claim(worker.id)).toEqual([]);
+      expect(
+        (await dataSource.getRepository(Job).findOneByOrFail({ id: job })).status,
+      ).toBe(JobStatus.PENDING);
+    });
+
+    it('a worker with it claims the job', async () => {
+      const worker = await nodeWorker(true);
+      const job = await pendingScreenshotJob();
+
+      expect(await claim(worker.id)).toEqual([job]);
     });
   });
 

@@ -1,5 +1,6 @@
 import { formatDate, fromNow } from '@/lib/date-locale';
 import { Badge } from '@/components/ui/badge';
+import { TlsDateBadge } from '@/components/tls-date-badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { useT } from '@/lib/i18n-dictionary';
@@ -11,10 +12,10 @@ import {
 import {
   ChartNoAxesGantt,
   Code,
+  Database,
   Globe,
   Layers,
   Loader2Icon,
-  Lock,
   Network,
   ShieldCheck,
   Tag,
@@ -28,6 +29,7 @@ import HTTPXStatusCode from './status-code';
 import { TechnologyTooltip } from './technology-tooltip';
 import ViewCode from './view-code';
 import { asTlsInfo } from '../tls-info';
+import { DnsRecordsTable } from './dns-records-table';
 
 export default function AssetDetail({ id }: { id: string }) {
   const t = useT();
@@ -44,7 +46,8 @@ export default function AssetDetail({ id }: { id: string }) {
     );
   }
 
-  const { value, httpResponses, ipAddresses, tags } = data;
+  const { value, httpResponses, ipAddresses, tags, dnsRecordGroups } = data;
+  const dnsGroups = dnsRecordGroups ?? [];
   const tls = asTlsInfo(httpResponses?.tls);
 
   // Calculate days left for SSL certificate
@@ -101,24 +104,7 @@ export default function AssetDetail({ id }: { id: string }) {
             {daysLeft !== undefined && (
               <div>
                 <span className="block mb-1">{t('assets.detail.sslStatus')}</span>
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    'flex items-center gap-1 rounded-lg',
-                    daysLeft < 0
-                      ? 'text-red-500 border-red-500'
-                      : daysLeft < 30
-                        ? 'text-yellow-500 border-yellow-500'
-                        : 'text-green-500 border-green-500',
-                  )}
-                >
-                  <Lock size={16} /> SSL{' '}
-                  {daysLeft < 0
-                    ? t('assets.tls.expired')
-                    : daysLeft < 30
-                      ? t('assets.detail.expiringSoon')
-                      : t('assets.detail.valid')}
-                </Badge>
+                <TlsDateBadge date={tls?.not_after as unknown as Date} />
               </div>
             )}
 
@@ -143,6 +129,17 @@ export default function AssetDetail({ id }: { id: string }) {
           ))}
           <AddTagDialog id={id} tags={tags} refetch={refetch} />
         </div>
+
+        {dnsGroups.length > 0 && (
+          <section>
+            <Separator className="my-5" />
+            <h3 className="font-bold text-orange-500 flex items-center gap-2 sm:gap-3 mb-3 sm:mb-4">
+              <Database size={20} className="text-orange-500" />
+              {t('assets.detail.dnsRecords')}
+            </h3>
+            <DnsRecordsTable groups={dnsGroups} />
+          </section>
+        )}
 
         {tls && (
           <section>
@@ -267,7 +264,10 @@ export default function AssetDetail({ id }: { id: string }) {
                 ).map(
                   (item) =>
                     item.name && (
-                      <TechnologyTooltip tech={item} key={item.name} />
+                      <TechnologyTooltip
+                        tech={item}
+                        key={`${item.name}:${item.version ?? ''}`}
+                      />
                     ),
                 )}
               </div>

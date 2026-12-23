@@ -119,9 +119,9 @@ export const SECRET_COLUMNS: SecretColumn[] = [
     map: mapConfigStrings,
   },
   {
-    // Workspace API keys (ApiKeysService), encrypted with the KEK
-    table: 'api_keys',
-    column: 'key',
+    // An SSO provider's OAuth client secret (admin/sso)
+    table: 'sso_providers',
+    column: 'clientSecret',
     jsonb: false,
     systemWide: true,
     map: (value, reencrypt) =>

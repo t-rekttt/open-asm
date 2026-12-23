@@ -18,7 +18,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Queue } from 'bullmq';
 import { randomUUID } from 'crypto';
-import { DataSource, DeepPartial, EntityManager, Repository } from 'typeorm';
+import { DataSource, DeepPartial, EntityManager, Repository, SelectQueryBuilder } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { ConnectorRegistryService } from '../connectors/connector-registry.service';
 import { StorageService } from '../storage/storage.service';
@@ -27,7 +27,11 @@ import {
   getSensitiveFields,
   maskProfile,
 } from '../tools/validators/tool-config-profiles.crypto';
-import { resolveToolCategory } from '../tools/tool-categories';
+import {
+  resolveToolCategory,
+  SINGLE_DATA_FROM_FINDINGS_CATEGORIES,
+  STRUCTURED_CONNECTOR_CATEGORIES,
+} from '../tools/tool-categories';
 import { resolveStepInputs } from '../tools/tool-io';
 import { resolveToolTargetTypes } from '../tools/tool-target-types';
 import { builtInTools } from '../tools/tools-provider/built-in-tools';
@@ -66,6 +70,13 @@ const JOB_SORTABLE_COLUMNS: string[] = [
   'workerId',
   'retryCount',
 ];
+
+const NO_CONNECTOR_WORKER_MESSAGE =
+  'No node-mode worker is connected to this workspace. Connectors, including subfinder, httpx, naabu and screenshot, need a worker started with --mode node and access to Docker.';
+const NO_STRUCTURED_CONNECTOR_WORKER_MESSAGE =
+  'No connected node-mode worker in this workspace can run subdomains or http_probe connectors. Upgrade the worker.';
+const NO_SINGLE_DATA_CONNECTOR_WORKER_MESSAGE =
+  'No connected node-mode worker in this workspace can run screenshot connectors. Upgrade the worker.';
 
 /** Platform-set config keys: from TemplatesService.run and claim-time signing only. */
 const TEMPLATE_CONFIG_KEYS = ['customTemplateIds', 'customTemplates'];
@@ -114,23 +125,7 @@ export class JobsRegistryService {
       sortBy = 'createdAt';
     }
 
-    const qb = this.repo
-      .createQueryBuilder('job')
-      // Only hydrate the tool columns the UI renders (id/name/logoUrl) —
-      // selecting the full Tool entity wastes bandwidth on every list row.
-      .leftJoin('job.tool', 'tool')
-      .addSelect(['tool.id', 'tool.name', 'tool.logoUrl'])
-      // Only hydrate the asset columns the UI renders (id/value/targetId) —
-      // selecting the full Asset entity (incl. dnsRecords, target) wastes
-      // bandwidth on every list row. The target join stays: it backs the
-      // tenant workspaceId filter below.
-      .leftJoin('job.asset', 'asset')
-      .addSelect(['asset.id', 'asset.value', 'asset.targetId'])
-      .leftJoin('asset.target', 'target')
-      .leftJoinAndSelect('job.assetService', 'assetService')
-      .leftJoinAndSelect('job.errorLogs', 'errorLogs')
-      .where('1=1');
-
+    const qb = this.jobListQuery();
     if (jobHistoryId) {
       qb.andWhere('job.jobHistoryId = :jobHistoryId', { jobHistoryId });
     }
@@ -160,6 +155,75 @@ export class JobsRegistryService {
     }
 
     return getManyResponse<JobListItemDto>({ query, data, total });
+  }
+
+  /**
+   * The one job of a run, as the detail view of its row needs it: the job's
+   * own columns, tool, asset, asset service and error logs, config masked.
+   * Columns are listed one by one: selecting the entity whole would also send
+   * the tool's raw output (`rawResult`, `pathResult`) and `inputs`, which
+   * nothing renders. Unknown, or a job of another run or workspace: NotFound.
+   */
+  public async getRunJob(
+    workspaceId: string,
+    jobHistoryId: string,
+    jobId: string,
+  ): Promise<JobListItemDto> {
+    const job = await this.repo
+      .createQueryBuilder('job')
+      .select([
+        'job.id',
+        'job.status',
+        'job.category',
+        'job.priority',
+        'job.workerId',
+        'job.retryCount',
+        'job.command',
+        'job.config',
+        'job.createdAt',
+        'job.updatedAt',
+        'job.pickJobAt',
+        'job.completedAt',
+        'job.assetServiceId',
+      ])
+      .leftJoin('job.tool', 'tool')
+      .addSelect(['tool.id', 'tool.name', 'tool.logoUrl'])
+      .leftJoin('job.asset', 'asset')
+      .addSelect(['asset.id', 'asset.value', 'asset.targetId'])
+      .leftJoin('asset.target', 'target')
+      .leftJoin('job.assetService', 'assetService')
+      .addSelect(['assetService.id', 'assetService.value'])
+      .leftJoin('job.errorLogs', 'errorLogs')
+      .addSelect(['errorLogs.id', 'errorLogs.logMessage', 'errorLogs.payload'])
+      .where('job.id = :jobId', { jobId })
+      .andWhere('job.jobHistoryId = :jobHistoryId', { jobHistoryId })
+      // Tenant scope comes from the authenticated request, never from a client value.
+      .andWhere('target.workspaceId = :workspaceId', { workspaceId })
+      .getOne();
+    if (!job) throw new NotFoundError('Job not found in run');
+
+    job.config = this.maskJobConfig(job);
+    return job;
+  }
+
+  /** The hydration shared by every full-job read; callers add the scope. */
+  private jobListQuery(): SelectQueryBuilder<Job> {
+    return this.repo
+      .createQueryBuilder('job')
+      // Only hydrate the tool columns the UI renders (id/name/logoUrl) —
+      // selecting the full Tool entity wastes bandwidth on every list row.
+      .leftJoin('job.tool', 'tool')
+      .addSelect(['tool.id', 'tool.name', 'tool.logoUrl'])
+      // Only hydrate the asset columns the UI renders (id/value/targetId) —
+      // selecting the full Asset entity (incl. dnsRecords, target) wastes
+      // bandwidth on every list row. The target join stays: it backs the
+      // tenant workspaceId filter below.
+      .leftJoin('job.asset', 'asset')
+      .addSelect(['asset.id', 'asset.value', 'asset.targetId'])
+      .leftJoin('asset.target', 'target')
+      .leftJoinAndSelect('job.assetService', 'assetService')
+      .leftJoinAndSelect('job.errorLogs', 'errorLogs')
+      .where('1=1');
   }
 
   /** Returns the job config with every secret replaced by a `****…` mask. */
@@ -258,15 +322,16 @@ export class JobsRegistryService {
           { config, configProfileId },
         );
 
-        // If no config resolved but tool requires config (has schema), fail fast.
-        if (!mergedConfig && (!config || Object.keys(config).length === 0)) {
-          const entry = this.connectorRegistry.getConnector(tool.name);
-          const schema = entry?.configSchema;
-          if (schema) {
-            throw new InvalidInputError(
-              `missing/default profile for connector "${tool.name}": tool requires configuration but no profile was provided or found`,
-            );
-          }
+        // Nothing resolved: only a connector with required config fields fails.
+        // The others run on their own defaults with no config.
+        if (
+          !mergedConfig &&
+          (!config || Object.keys(config).length === 0) &&
+          this.connectorRegistry.requiresConfig(tool.name)
+        ) {
+          throw new InvalidInputError(
+            `missing/default profile for connector "${tool.name}": tool requires configuration but no profile was provided or found`,
+          );
         }
       } catch (error) {
         const message =
@@ -288,6 +353,7 @@ export class JobsRegistryService {
         });
         throw error;
       }
+
       if (customTemplateIds?.length) {
         mergedConfig = { ...mergedConfig, customTemplateIds };
       }
@@ -395,6 +461,54 @@ export class JobsRegistryService {
       );
     }
 
+    // Only node-mode workers claim connector jobs; subdomains/http_probe ones
+    // also need the structured-data capability, screenshot ones the
+    // finding-data one (see JobDispatchService). Without one the jobs would
+    // sit PENDING until the pending-expiry cron, with no error shown. Checked only once there are
+    // jobs: a step with no inputs is skipped by the workflow runner, not failed.
+    if (isConnector && jobsToInsert.length > 0) {
+      const failedJob = (message: string) =>
+        this.persistFailedConfigJob({
+          tool,
+          category: jobCategory,
+          workflow,
+          jobHistory,
+          jobRunType,
+          jobName,
+          configProfileId,
+          config,
+          workspaceId,
+          message,
+          logMessage: message,
+        });
+      if (
+        !(await this.toolsService.hasConnectorWorker(workspaceId, {
+          structuredData: false,
+        }))
+      ) {
+        await failedJob(NO_CONNECTOR_WORKER_MESSAGE);
+        throw new InvalidInputError(NO_CONNECTOR_WORKER_MESSAGE);
+      }
+      if (
+        STRUCTURED_CONNECTOR_CATEGORIES.includes(jobCategory) &&
+        !(await this.toolsService.hasConnectorWorker(workspaceId, {
+          structuredData: true,
+        }))
+      ) {
+        await failedJob(NO_STRUCTURED_CONNECTOR_WORKER_MESSAGE);
+        throw new InvalidInputError(NO_STRUCTURED_CONNECTOR_WORKER_MESSAGE);
+      }
+      if (
+        SINGLE_DATA_FROM_FINDINGS_CATEGORIES.includes(jobCategory) &&
+        !(await this.toolsService.hasConnectorWorker(workspaceId, {
+          singleDataFromFindings: true,
+        }))
+      ) {
+        await failedJob(NO_SINGLE_DATA_CONNECTOR_WORKER_MESSAGE);
+        throw new InvalidInputError(NO_SINGLE_DATA_CONNECTOR_WORKER_MESSAGE);
+      }
+    }
+
     // Step 4: save all jobs
     if (jobsToInsert.length > 0) {
       if (manager) {
@@ -440,6 +554,8 @@ export class JobsRegistryService {
     config: CreateJobs['config'];
     workspaceId?: string;
     message: string;
+    /** Error-log text; defaults to the `[config-profile]` diagnostic line. */
+    logMessage?: string;
   }): Promise<Job> {
     const {
       tool,
@@ -452,6 +568,7 @@ export class JobsRegistryService {
       config,
       workspaceId,
       message,
+      logMessage,
     } = args;
 
     let jobHistory = existingJobHistory;
@@ -485,7 +602,9 @@ export class JobsRegistryService {
 
     await this.jobErrorLogRepo.save({
       job: failedJob,
-      logMessage: `[config-profile] ${tool.name}: ${message} (profileId=${configProfileId ?? 'none'}, workspace=${workspaceId ?? 'unknown'})`,
+      logMessage:
+        logMessage ??
+        `[config-profile] ${tool.name}: ${message} (profileId=${configProfileId ?? 'none'}, workspace=${workspaceId ?? 'unknown'})`,
       payload: JSON.stringify({
         tool: tool.name,
         configProfileId: configProfileId ?? null,

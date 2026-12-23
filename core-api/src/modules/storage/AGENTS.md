@@ -17,8 +17,8 @@ S3-compatible object storage (RustFS locally, any S3 in the cloud): bucket setup
 | `POST storage/presign/upload` | `@Roles(Role.ADMIN)`; bucket must exist and not be `private` |
 | `GET storage/presign/download?bucket&path&fileName` | authenticated session (global guard); then `authorizeRead` by bucket class |
 
-- Registered in `app.module.ts` (not in `combine.module.ts`) and imported by every module that injects `StorageService` (artifacts, assets, connectors, data-adapter, jobs-registry, projects, reports, root, admin system-configs, technology, templates, tools). Exports `StorageService` only. `StorageController` uses `WorkspacesService` from the global `WorkspacesModule`.
-- Main methods: `uploadFile(fileName, buffer, bucket, contentType?)`, `getFile(key, bucket)`, `headObject(bucket, key)`, `deleteFile(key, bucket)`, `deleteByPrefix(bucket, prefix)`, `listFiles(bucket)`, `readJsonFile(key, bucket)`, `getPresignedUploadUrl`, `getPresignedDownloadUrl`, `getPresignedPost`, `getClientUrlForPath`, `signStoragePath(s)`, `forwardImage(url)`, `generateObjectKey`.
+- Registered in `app.module.ts` (not in `combine.module.ts`) and imported by every module that injects `StorageService` (artifacts, assets, connectors, data-adapter, jobs-registry, projects, reports, root, admin system-configs, templates, tools). Exports `StorageService` only. `StorageController` uses `WorkspacesService` from the global `WorkspacesModule`.
+- Main methods: `uploadFile(fileName, buffer, bucket, contentType?)`, `getFile(key, bucket)`, `headObject(bucket, key)`, `deleteFile(key, bucket)`, `deleteByPrefix(bucket, prefix)`, `listFiles(bucket)`, `readJsonFile(key, bucket)`, `getPresignedUploadUrl`, `getPresignedDownloadUrl`, `getPresignedPost`, `getClientUrlForPath`, `signStoragePath(s)`, `generateObjectKey`.
 
 ## Buckets
 
@@ -26,8 +26,8 @@ S3-compatible object storage (RustFS locally, any S3 in the cloud): bucket setup
 
 | Bucket | Class | Written by |
 |---|---|---|
-| `system` | public | admin logo upload, connector logos (`tools/tool-sync.service.ts`) |
-| `cached-static` | authenticated | technology icons (`technology-forwarder.service.ts`) |
+| `system` | public | admin logo upload, SSO provider logos (`admin/sso`, keys `sso-logo-<uuid>.<ext>`), connector logos (`tools/tool-sync.service.ts`) |
+| `cached-static` | authenticated | no writer any more (held technology icons, now static files); kept for existing installs |
 | `screenshot` | tenant | `DataAdapterService.screenshot` |
 | `job-results` | private | `jobs-registry` result files (cleaned by `job-result-cleanup.service.ts`) |
 | `reports` | private | `ReportsService` PDFs |
@@ -39,6 +39,7 @@ S3-compatible object storage (RustFS locally, any S3 in the cloud): bucket setup
 - `private` means the browser can never get a URL through the generic routes or `getClientUrlForPath` (400/403). Private objects are only reachable through a domain service that checks access and then calls `getPresignedDownloadUrl` itself (reports, artifacts, job results). The service-level presign methods do **not** check bucket class.
 - `tenant` reads resolve the owning workspaces with `resolveObjectWorkspaceIds` (only `screenshot` is implemented, via `asset_services.screenshotPath`) and allow a member of **any** of them, because screenshot keys collide across workspaces. An unknown object is 404.
 - Two URL modes. `STORAGE_URL_BASE` unset → relative mode: URLs are `/api/storage/...`, served by the vite proxy and console nginx, and signed against `RUSTFS_ENDPOINT` path-style. `STORAGE_URL_BASE=""` → absolute mode against `S3_PUBLIC_ENDPOINT`. Signing against the wrong host gives `SignatureDoesNotMatch`.
+- `getClientUrlForPath` signs `ResponseContentType` from the key's extension, except in `screenshot`: those keys end in `.png` while the bytes are JPEG, so the object's stored Content-Type (set from the bytes at upload) is served.
 - Pass `absolute: true` to `getPresignedDownloadUrl` for non-browser clients (connectors fetching custom templates).
 - `getPresignedDownloadUrl` signs `Content-Disposition: attachment` when given a `fileName`; `disposition: 'inline'` lets the browser display it (reports preview). Callers choose the content type, so only pass `inline` for types that are safe to render.
 - Presign TTL is clamped to 60s–172800s. With TTL ≥ 2h the signing date is floored to the hour so repeated presigns return identical URLs (cache-friendly).
@@ -48,7 +49,7 @@ S3-compatible object storage (RustFS locally, any S3 in the cloud): bucket setup
 
 ## Coupling
 
-- Used by: `admin/system-configs`, `artifacts`, `assets`, `connectors/connector-logo.controller.ts`, `data-adapter`, `jobs-registry`, `projects/project-files.service.ts`, `reports`, `root`, `technology`, `templates`, `tools/tool-sync.service.ts`.
+- Used by: `admin/system-configs`, `admin/sso` (`SsoProvidersService`: logo upload and signed URLs), `artifacts`, `assets`, `connectors/connector-logo.controller.ts`, `data-adapter`, `jobs-registry`, `projects/project-files.service.ts`, `reports`, `root`, `templates`, `tools/tool-sync.service.ts`.
 - `StorageService` queries `asset_services`/`assets`/`targets` with raw SQL for tenant reads, and `StorageController` uses `WorkspacesService.getMembershipWithPermissions`.
 
 ## Gotchas

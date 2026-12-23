@@ -18,6 +18,7 @@ import Image from '@/components/ui/image';
 import LogoFrame from '@/components/ui/logo-frame';
 import JobStatusBadge from '@/components/ui/job-status';
 import { Progress } from '@/components/ui/progress';
+import { useRowSelectionById } from '@/hooks/use-row-selection-by-id';
 import { useServerDataTable } from '@/hooks/useServerDataTable';
 import { useWorkspaceState } from '@/hooks/useWorkspaceSelector';
 import type { GetManyTargetResponseDto } from '@/services/apis/gen/queries';
@@ -100,6 +101,7 @@ const getTargetColumns = (t: TFunction): ColumnDef<GetManyTargetResponseDto>[] =
   {
     accessorKey: 'value',
     header: t('targets.list.columns.target'),
+    size: 260,
     cell: ({ row }) => (
       <div className="flex items-center gap-2">
         <TargetLogo url={row.original.logo} />
@@ -123,12 +125,14 @@ const getTargetColumns = (t: TFunction): ColumnDef<GetManyTargetResponseDto>[] =
   {
     accessorKey: 'type',
     header: t('targets.list.columns.type'),
+    size: 100,
     enableSorting: false,
     cell: ({ row }) => <TargetTypeBadge type={row.original.type} />,
   },
   {
     accessorKey: 'totalAssetServices',
     header: t('targets.list.columns.surface'),
+    size: 180,
     cell: ({ row }) => {
       // A Git organization has no services; its size is its repositories.
       if (row.original.type === TargetType.GIT_ORG) {
@@ -153,6 +157,7 @@ const getTargetColumns = (t: TFunction): ColumnDef<GetManyTargetResponseDto>[] =
   {
     id: 'vulnerabilities',
     header: t('targets.list.columns.openVulnerabilities'),
+    size: 240,
     enableSorting: false,
     cell: ({ row }) => {
       const counts = row.original.openVulnerabilities;
@@ -173,13 +178,14 @@ const getTargetColumns = (t: TFunction): ColumnDef<GetManyTargetResponseDto>[] =
   {
     accessorKey: 'status',
     header: t('targets.list.columns.scanStatus'),
+    size: 200,
     enableSorting: false,
     cell: ({ row }) => {
       const value: JobStatus = row.getValue('status');
       const progress = row.original.scanProgress;
       return (
         <div className="flex w-36 flex-col gap-1.5">
-          <JobStatusBadge status={value} />
+          <JobStatusBadge status={value} className="w-32 justify-start pl-3" />
           {progress && progress.total > 0 && (
             <div className="flex items-center gap-2">
               <Progress
@@ -198,6 +204,7 @@ const getTargetColumns = (t: TFunction): ColumnDef<GetManyTargetResponseDto>[] =
   {
     accessorKey: 'lastDiscoveredAt',
     header: t('targets.list.columns.lastNextScan'),
+    size: 200,
     cell: ({ row }) => {
       const { lastDiscoveredAt, nextScanAt, scanSchedule } = row.original;
       return (
@@ -254,8 +261,6 @@ export function ListTargets() {
   // Quick view picked on the summary strip.
   const view: TargetView = isView(search.view) ? search.view : 'all';
 
-  const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({});
-
   /** Sync search params to the URL */
   const setSearch = (patch: Record<string, unknown>) =>
     navigate({
@@ -296,7 +301,6 @@ export function ListTargets() {
           ? undefined
           : statusFilter;
     setStatusFilter(status);
-    setRowSelection({});
     setSearch({
       view: next === 'all' ? undefined : next,
       status,
@@ -349,9 +353,21 @@ export function ListTargets() {
 
   const targets = useMemo(() => data?.data ?? [], [data]);
   const total = data?.total ?? 0;
-  const selected = useMemo(
-    () => targets.filter((_, index) => rowSelection[String(index)]),
-    [targets, rowSelection],
+  // By target id: the list refetches every 3 s, and by position a check would follow whatever moved into its row.
+  const { rowSelection, setRowSelection } = useRowSelectionById(
+    targets,
+    [
+      selectedWorkspaceId,
+      page,
+      pageSize,
+      sortBy,
+      sortOrder,
+      filter,
+      typeFilter,
+      statusFilter,
+      scopeFilter,
+      view,
+    ].join('|'),
   );
 
   if (!data && !isLoading)
@@ -372,15 +388,13 @@ export function ListTargets() {
       <DataTable
         data={targets}
         columns={targetColumns}
+        fixedLayout
         isLoading={isLoading}
         page={page}
         pageSize={pageSize}
         sortBy={sortBy}
         sortOrder={sortOrder}
-        onPageChange={(next) => {
-          setRowSelection({});
-          setPage(next);
-        }}
+        onPageChange={setPage}
         onPageSizeChange={setPageSize}
         onSortChange={(col, order) => {
           setParams({ sortBy: col, sortOrder: order });
@@ -410,12 +424,13 @@ export function ListTargets() {
         onRowClick={handleRowClick}
         rowClassName="cursor-pointer hover:bg-muted/50 transition-colors"
         showCheckBox
+        getRowId={(row) => row.id}
         rowSelection={rowSelection}
         onRowSelectionChange={setRowSelection}
-        selectionHeader={() => (
+        selectionActions={(selectedTargets, { clear: clearSelection }) => (
           <TargetBulkActions
-            targets={selected}
-            onDone={() => setRowSelection({})}
+            targets={selectedTargets}
+            onDone={clearSelection}
           />
         )}
       />

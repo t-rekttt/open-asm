@@ -1,8 +1,10 @@
 import { useT } from '@/lib/i18n-dictionary';
 import Page from '@/components/common/page';
+import { Button } from '@/components/ui/button';
 import { usePermission } from '@/hooks/usePermission';
 import { useWorkspaceSelector } from '@/hooks/useWorkspaceSelector';
-import { useSearch } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
+import { Plus } from 'lucide-react';
 import { SeverityBreakdown } from '../projects/components/severity-bar';
 import CreateWorkspace from '../workspaces/create-workspace';
 import { FastScanDialog } from './components/fast-scan-dialog';
@@ -13,13 +15,10 @@ import { VulnerabilitiesView } from './vulnerabilities-view';
 /**
  * Open findings per severity beside the page title, instead of inside the
  * Open card where they made the whole card row taller. Same request as the
- * cards (same target filter), so it adds no fetch.
+ * cards, so it adds no fetch.
  */
 function OpenSeverityBreakdown() {
-  const search = useSearch({ strict: false }) as Record<string, unknown>;
-  const targetId =
-    typeof search.targetId === 'string' ? search.targetId : undefined;
-  const { data: stats } = useVulnerabilityStats(targetId);
+  const { data: stats } = useVulnerabilityStats();
 
   if (!stats) return null;
   return (
@@ -47,6 +46,14 @@ const Vulnerabilities = () => {
             {/* The header shows even without access: no stats fetch then */}
             {hasPermission('vulnerability.read') && <OpenSeverityBreakdown />}
             <FastScanDialog />
+            {hasPermission('vulnerability.write') && (
+              <Button asChild variant="secondary" className="h-9 text-sm">
+                <Link to="/vulnerabilities/create">
+                  <Plus className="h-4 w-4" />
+                  {t('vulnerabilities.create.button')}
+                </Link>
+              </Button>
+            )}
           </div>
         ) : undefined
       }

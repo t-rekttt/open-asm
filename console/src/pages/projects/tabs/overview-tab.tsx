@@ -1,9 +1,10 @@
+import { NewBadge } from '@/components/common/new-badge';
 import { formatDate, fromNow } from '@/lib/date-locale';
 import { StatCard } from '@/components/common/stat-card';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import JobStatusBadge from '@/components/ui/job-status';
-import { SeverityBadge } from '@/components/ui/severity-badge';
+import { SeverityPill } from '@/components/vulnerabilities/severity-pill';
 import {
   Tooltip,
   TooltipContent,
@@ -339,9 +340,12 @@ function ActivityItem({
           to="/projects/$id/$tab"
           params={{ id: projectId, tab: 'vulnerabilities' }}
           search={{ run: item.ref, provenance: VulnerabilityProvenance.new }}
-          className="text-primary hover:underline"
+          className="inline-flex self-center"
         >
-          {t('projects.list.newBadge', { n: item.newVulnerabilities ?? 0 })}
+          <NewBadge
+            count={item.newVulnerabilities}
+            title={t('components.newBadge.vulnerabilitiesTitle')}
+          />
         </Link>
       )}
       {(item.recurringVulnerabilities ?? 0) > 0 && (
@@ -539,7 +543,7 @@ export function OverviewTab({
                   onClick={() => setVulnerability(vuln.id)}
                   className="-mx-2 flex items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <SeverityBadge severity={vuln.severity} />
+                  <SeverityPill severity={vuln.severity} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm">{vuln.name}</p>
                     <p className="truncate text-sm text-muted-foreground">

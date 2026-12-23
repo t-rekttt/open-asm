@@ -17,6 +17,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
+import { assetText } from '@/pages/assets/asset-links';
 import { useCallback, useState, type ReactNode } from 'react';
 import { DetailSection } from '../../../issues/components/detail-blocks';
 import { CodeLocation } from '../code-location';
@@ -25,7 +26,8 @@ import { CodeLocation } from '../code-location';
 export const fieldLabel =
   'block mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground';
 
-export function CopyButton({ text }: { text: string }) {
+/** `label` names what is copied for assistive tech; defaults to the text itself. */
+export function CopyButton({ text, label }: { text: string; label?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
 
@@ -44,7 +46,7 @@ export function CopyButton({ text }: { text: string }) {
       variant="ghost"
       size="sm"
       onClick={handleCopy}
-      aria-label={t('vulnerabilities.overview.copy', { text })}
+      aria-label={t('vulnerabilities.overview.copy', { text: label ?? text })}
       className="h-6 shrink-0 px-1.5 text-muted-foreground"
     >
       {copied ? (
@@ -110,7 +112,7 @@ export const cweHref = (cwe: string) =>
 /** Label / value line of a definition list; the label column has a fixed width. */
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-1 gap-1 py-2 sm:grid-cols-[9rem_minmax(0,1fr)] sm:items-center sm:gap-4">
+    <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[9rem_minmax(0,1fr)] sm:items-baseline sm:gap-4">
       <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
         {label}
       </dt>
@@ -119,10 +121,16 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/**
+ * Findings can be written through the API, so a URL field is data, not a safe
+ * link: only http(s) becomes an anchor (never `javascript:` or `data:`).
+ */
+const isHttpUrl = (value: string) => /^https?:\/\//i.test(value.trim());
+
 function CopyValue({ value, href }: { value: string; href?: string }) {
   return (
     <span className="flex min-w-0 items-center gap-1">
-      {href ? (
+      {href && isHttpUrl(href) ? (
         <OpenLink
           href={href}
           target="_blank"
@@ -153,6 +161,11 @@ function referenceParts(url: string): { host: string; rest: string } {
 }
 
 function ReferenceLink({ url }: { url: string }) {
+  if (!isHttpUrl(url)) {
+    return (
+      <li className="break-all py-1.5 text-sm text-muted-foreground">{url}</li>
+    );
+  }
   const { host, rest } = referenceParts(url);
   return (
     <li>
@@ -257,7 +270,7 @@ export function VulnerabilityOverview({
                 <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <Link
                     to="/assets"
-                    search={{ tab: 'service', filter: data.asset.value }}
+                    search={{ tab: 'service', q: assetText(data.asset.value) }}
                     className="break-all text-primary hover:underline"
                   >
                     {data.asset.value}
@@ -351,7 +364,7 @@ export function VulnerabilityOverview({
               <span className={fieldLabel}>
                 {t('vulnerabilities.overview.extractedResults')}
               </span>
-              <pre className="max-h-64 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
+              <pre className="max-h-64 overflow-auto rounded-lg bg-code p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
                 {data.extractedResults.join('\n')}
               </pre>
             </div>

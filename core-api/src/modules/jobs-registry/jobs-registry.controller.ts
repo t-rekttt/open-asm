@@ -6,6 +6,7 @@ import { DefaultMessageResponseDto } from '@/common/dtos/default-message-respons
 import { GetManyBaseResponseDto } from '@/common/dtos/get-many-base.dto';
 import { IdQueryParamDto } from '@/common/dtos/id-query-param.dto';
 import { ToolCategory } from '@/common/enums/enum';
+import { ApiKeyAccess } from '@/common/decorators/api-key-access.decorator';
 import { WorkspaceAccess } from '@/common/decorators/workspace-access.decorator';
 import { GetManyResponseDto } from '@/common/utils/get-many-response.util';
 import { Body, Controller, Delete, Get, Logger, Param, Post, Query } from '@nestjs/common';
@@ -15,6 +16,8 @@ import { WorkerInstance } from '../workers/entities/worker.entity';
 import { WorkflowRunnerService } from './workflow-runner.service';
 import { GetManyJobHistoriesRequestDto } from './dto/get-many-job-histories.dto';
 import { GetManyJobsRequestDto } from './dto/get-many-jobs.dto';
+import { GetRunJobsQueryDto, RunJobParamsDto } from './dto/get-run-jobs.dto';
+import { RunJobPageDto } from './dto/run-job-page.dto';
 import { JobListItemDto } from './dto/job-list-item.dto';
 import { RetryRunResponseDto } from './dto/retry-run-response.dto';
 import { JobHistoryDetailResponseDto } from './dto/job-history-detail.dto';
@@ -37,6 +40,9 @@ export class JobsRegistryController {
     private readonly jobDispatch: JobDispatchService,
   ) {}
 
+  // Deliberately not open to API keys: it returns whole Job rows (command,
+  // rawResult, pathResult, inputs, error logs) that go beyond what an API key
+  // scoped to job.read should see. The history routes below expose safe DTOs.
   @WorkspaceAccess('job.read')
   @Doc({
     summary: 'Get Jobs',
@@ -231,6 +237,7 @@ export class JobsRegistryController {
     );
   }
 
+  @ApiKeyAccess()
   @WorkspaceAccess('job.read')
   @Doc({
     summary: 'Get Many Job Histories',
@@ -251,6 +258,7 @@ export class JobsRegistryController {
     return this.jobHistoryQuery.getManyJobHistories(workspaceId, query);
   }
 
+  @ApiKeyAccess()
   @WorkspaceAccess('job.read')
   @Doc({
     summary: 'Get Job History Detail',
@@ -271,6 +279,7 @@ export class JobsRegistryController {
     return this.jobHistoryQuery.getJobHistoryDetail(workspaceId, id);
   }
 
+  @ApiKeyAccess()
   @WorkspaceAccess('job.read')
   @Doc({
     summary: 'Get Job History Workflow',
@@ -291,6 +300,49 @@ export class JobsRegistryController {
     return this.jobHistoryQuery.getJobHistoryWorkflow(workspaceId, id);
   }
 
+  @ApiKeyAccess()
+  @WorkspaceAccess('job.read')
+  @Doc({
+    summary: 'Get Run Jobs',
+    description:
+      'Retrieves one keyset page of the jobs of a run, newest first, as slim rows (no command, config or error-log bodies). Page forward with nextCursor; there is no total. The filter is a JSON tree over status, tool, host, service, category, error and updated.',
+    response: {
+      serialization: RunJobPageDto,
+    },
+    request: {
+      getWorkspaceId: true,
+    },
+  })
+  @Get('/histories/:id/jobs')
+  getRunJobs(
+    @WorkspaceId() workspaceId: string,
+    @Param() params: IdQueryParamDto,
+    @Query() query: GetRunJobsQueryDto,
+  ): Promise<RunJobPageDto> {
+    return this.jobHistoryQuery.getRunJobs(workspaceId, params.id, query);
+  }
+
+  @WorkspaceAccess('job.read')
+  @Doc({
+    summary: 'Get Run Job',
+    description:
+      'Retrieves one job of a run with its error logs, asset service and the masked config.',
+    response: {
+      serialization: JobListItemDto,
+    },
+    request: {
+      getWorkspaceId: true,
+    },
+  })
+  @Get('/histories/:id/jobs/:jobId')
+  getRunJob(
+    @WorkspaceId() workspaceId: string,
+    @Param() params: RunJobParamsDto,
+  ): Promise<JobListItemDto> {
+    return this.jobsRegistryService.getRunJob(workspaceId, params.id, params.jobId);
+  }
+
+  @ApiKeyAccess()
   @WorkspaceAccess('job.write')
   @Doc({
     summary: 'Re-run a job',
@@ -312,6 +364,7 @@ export class JobsRegistryController {
   }
 
   @PublishEvent(EVENT_CATALOG.job.cancelled)
+  @ApiKeyAccess()
   @WorkspaceAccess('job.write')
   @Doc({
     summary: 'Cancel a job',
@@ -332,6 +385,7 @@ export class JobsRegistryController {
   }
 
   @PublishEvent(EVENT_CATALOG.job.cancelled)
+  @ApiKeyAccess()
   @WorkspaceAccess('job.write')
   @Doc({
     summary: 'Cancel a job history',

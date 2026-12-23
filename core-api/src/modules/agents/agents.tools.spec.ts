@@ -1,16 +1,26 @@
-import { WorkerType } from '@/common/enums/enum';
+import { ForbiddenError, UnauthenticatedError } from '@/common/errors/domain.errors';
+import { Severity, WorkerType } from '@/common/enums/enum';
+import type { Tool } from 'ai';
 import { AgentApprovalMode, AgentMode } from '@/modules/agents/enums/agent.enums';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { EventEmitter } from 'node:events';
 import { withoutDisabledTools } from './agents.config';
 import { AgentsMcpService, getMcpToolMetadata } from './agents.mcp';
 import type { AgentsService } from './agents.service';
-import { AgentTool, MCP_TOOLS, READ_ONLY_TOOLS } from './agents.tools';
+import {
+  AgentTool,
+  BUILTIN_TOOL_CLASSES,
+  MCP_TOOLS,
+  MCP_WRITE_TOOLS,
+  READ_ONLY_TOOLS,
+} from './agents.tools';
 import { agentFunctionWith, agentToolWith } from './agents.tools.testing';
+import { agentFunctionsOf } from './tools/agent-function';
 import { ConnectorTools, pageToolOutput } from './tools/connector.tools';
 import { _resetValidatorCache } from '@/modules/tools/validators/tool-config-profiles.validator';
-import { stableStringify } from './tools/helpers';
+import { currentToolName, isRenamedToolName, stableStringify } from './tools/helpers';
 import { WorkspaceTools } from './tools/workspace.tools';
+import { FakeRedisServer } from './run-control/fake-redis.testing';
 
 describe('MCP tool metadata', () => {
   afterEach(() => {
@@ -271,7 +281,7 @@ describe('AgentTool run_tool_connector', () => {
         pickConversationWorker: jest
           .fn()
           .mockResolvedValue({ workerId: 'wk-1', pin: false }),
-        pinConversationWorker: jest.fn().mockResolvedValue(undefined),
+        claimConversationPin: jest.fn().mockResolvedValue(true),
       },
       toolConfigProfiles: {
         resolveConfigForJob: jest.fn().mockResolvedValue({ rate: 10 }),
@@ -438,12 +448,13 @@ describe('AgentTool run_tool_connector', () => {
     });
   });
 
-  it('pins a fallback worker once the run is pushed', async () => {
+  it('claims the pin for a fallback worker once the run is pushed, first writer wins', async () => {
     const agentTool = createAgentTool();
     const subscribe = (agentTool as any).remoteExecuteSubscribe;
     subscribe.pickConversationWorker.mockResolvedValue({
       workerId: 'wk-2',
       pin: true,
+      replaces: 'wk-gone',
     });
     await runnable(agentTool).execute(
       { tool: 'nmap', target: 'example.com' },
@@ -453,9 +464,16 @@ describe('AgentTool run_tool_connector', () => {
     const wait = (agentTool as any).remoteExecuteService
       .waitForToolRun as jest.Mock;
     const opts = wait.mock.calls[0][4] as { onPushed: () => Promise<void> };
-    expect(subscribe.pinConversationWorker).not.toHaveBeenCalled();
+    expect(subscribe.claimConversationPin).not.toHaveBeenCalled();
     await opts.onPushed();
-    expect(subscribe.pinConversationWorker).toHaveBeenCalledWith('c1', 'wk-2');
+    expect(subscribe.claimConversationPin).toHaveBeenCalledWith(
+      'c1',
+      'wk-2',
+      'wk-gone',
+    );
+    // A lost claim (a browser call pinned first) is not an error for the run
+    subscribe.claimConversationPin.mockResolvedValueOnce(false);
+    await expect(opts.onPushed()).resolves.toBeUndefined();
   });
 
   describe('inline config', () => {
@@ -664,7 +682,10 @@ describe('AgentTool upstream proxies', () => {
         waitForToolRun: jest.fn(),
         waitForResult: jest.fn(),
       },
-      redisService: { setex: jest.fn() },
+      // The idempotency record of execute_remote_command needs a real client
+      redisService: Object.assign(new FakeRedisServer().connect(), {
+        setex: jest.fn(),
+      }),
     };
     const tools = agentToolWith(services).getTools(
       'w1',
@@ -1002,9 +1023,10 @@ describe('pageToolOutput', () => {
 
 describe('AgentTool MCP surface', () => {
   const agentTool = agentToolWith();
+  const ceiling = () => Promise.resolve(['*']);
 
   it('offers only the read-only workspace data tools', () => {
-    const names = Object.keys(agentTool.getMcpTools('w1'));
+    const names = Object.keys(agentTool.getMcpTools('w1', ceiling));
     expect(names.sort()).toEqual([...MCP_TOOLS].sort());
     expect(names.every((name) => READ_ONLY_TOOLS.has(name))).toBe(true);
   });
@@ -1018,7 +1040,204 @@ describe('AgentTool MCP surface', () => {
     'list_tool_config_profiles',
     'inspect_pipeline_tool',
   ])('never offers %s', (name) => {
-    expect(agentTool.getMcpTools('w1')).not.toHaveProperty(name);
+    expect(agentTool.getMcpTools('w1', ceiling)).not.toHaveProperty(name);
+  });
+});
+
+describe('AgentTool MCP permission ceiling', () => {
+  const callOptions = { toolCallId: 'call-1' };
+  const workers = { data: [{ id: 'worker-1', name: 'w', scope: 'workspace' }] };
+
+  function mcpTools(
+    permissionCeiling: () => Promise<string[]>,
+    getWorkers = jest.fn().mockResolvedValue(workers),
+  ) {
+    const agentTool = agentToolWith({ workersService: { getWorkers } });
+    return { tools: agentTool.getMcpTools('w1', permissionCeiling), getWorkers };
+  }
+
+  const run = (tools: Record<string, Tool>, name: string) =>
+    (
+      tools[name] as unknown as {
+        execute: (input: unknown, options: unknown) => Promise<unknown>;
+      }
+    ).execute({}, callOptions);
+
+  it('runs a tool whose permission the ceiling holds', async () => {
+    const { tools, getWorkers } = mcpTools(() =>
+      Promise.resolve(['worker.read']),
+    );
+
+    await expect(run(tools, 'list_active_workers')).resolves.toMatchObject({
+      data: [{ id: 'worker-1' }],
+    });
+    expect(getWorkers).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a tool when only the matching write key is held', async () => {
+    const { tools } = mcpTools(() => Promise.resolve(['worker.write']));
+
+    await expect(run(tools, 'list_active_workers')).resolves.not.toHaveProperty(
+      'error',
+    );
+  });
+
+  it('refuses a tool whose permission the ceiling lacks, without running it', async () => {
+    const { tools, getWorkers } = mcpTools(() =>
+      Promise.resolve(['asset.read']),
+    );
+
+    await expect(run(tools, 'list_active_workers')).resolves.toEqual({
+      error: expect.stringMatching(/^Not executed: .*"worker\.read"/),
+    });
+    expect(getWorkers).not.toHaveBeenCalled();
+  });
+
+  it('reads the ceiling again on every call', async () => {
+    const ceiling = jest
+      .fn<Promise<string[]>, []>()
+      .mockResolvedValueOnce(['worker.read'])
+      .mockResolvedValueOnce([]);
+    const { tools, getWorkers } = mcpTools(ceiling);
+
+    await expect(run(tools, 'list_active_workers')).resolves.not.toHaveProperty(
+      'error',
+    );
+    await expect(run(tools, 'list_active_workers')).resolves.toHaveProperty(
+      'error',
+    );
+    expect(ceiling).toHaveBeenCalledTimes(2);
+    expect(getWorkers).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['unauthenticated', new UnauthenticatedError('Invalid API key')],
+    ['forbidden', new ForbiddenError('gone')],
+  ])('refuses the call when the ceiling is %s (revoked key, removed member)', async (_label, error) => {
+    const { tools, getWorkers } = mcpTools(() => Promise.reject(error));
+
+    await expect(run(tools, 'list_active_workers')).resolves.toEqual({
+      error: expect.stringMatching(/^Not executed: .*API key/),
+    });
+    expect(getWorkers).not.toHaveBeenCalled();
+  });
+
+  it('does not swallow an unexpected ceiling failure', async () => {
+    const { tools } = mcpTools(() => Promise.reject(new Error('db down')));
+
+    await expect(run(tools, 'list_active_workers')).rejects.toThrow('db down');
+  });
+
+  it.each(['describe_attack_surface', 'query_attack_surface'])(
+    'needs the whole fixed read set for %s, whose own check does not see the key',
+    async (name) => {
+      const { tools } = mcpTools(() => Promise.resolve(['asset.read']));
+
+      await expect(run(tools, name)).resolves.toEqual({
+        error: expect.stringMatching(/^Not executed: .*"(vulnerability|target)\.read"/),
+      });
+    },
+  );
+});
+
+describe('AgentTool MCP write tools', () => {
+  const callOptions = { toolCallId: 'call-1' };
+  const allowWrite = () => Promise.resolve(['vulnerability.write']);
+  const input = {
+    assetId: '00000000-0000-4000-8000-000000000001',
+    name: 'SQL injection in search',
+    severity: Severity.HIGH,
+    evidence: {
+      requests: ["GET /search?q=1'"],
+      responses: ['500 syntax error at or near'],
+      baseline: 'GET /search?q=1 returned 200',
+    },
+    externalRef: 'run-7',
+  };
+
+  function writeTools(
+    permissionCeiling: () => Promise<string[]>,
+    permissions: string[] = ['vulnerability.write'],
+  ) {
+    const createManual = jest.fn().mockResolvedValue({
+      status: 'created',
+      vulnerabilityId: 'v-1',
+      reviewStatus: 'pending_review',
+    });
+    const agentTool = agentToolWith({ vulnerabilityIntakeService: { createManual } });
+    const tools = agentTool.getMcpTools('w1', permissionCeiling, {
+      apiKeyId: 'key-1',
+      userId: 'u-1',
+      permissions,
+      clientName: () => 'claude-code 2.1.0',
+    });
+    return { tools, createManual };
+  }
+
+  const run = (tools: Record<string, Tool>) =>
+    (
+      tools.create_vulnerability as unknown as {
+        execute: (input: unknown, options: unknown) => Promise<unknown>;
+      }
+    ).execute(input, callOptions);
+
+  it('allowlists create_vulnerability as the only MCP write', () => {
+    expect([...MCP_WRITE_TOOLS]).toEqual(['create_vulnerability']);
+    const writes = BUILTIN_TOOL_CLASSES.flatMap((cls) =>
+      agentFunctionsOf(cls)
+        .filter((entry) => entry.options.mcpWrite)
+        .map((entry) => entry.options.name),
+    );
+    expect(writes).toEqual(['create_vulnerability']);
+  });
+
+  it('shows it to a key whose ceiling holds vulnerability.write', () => {
+    expect(writeTools(allowWrite).tools).toHaveProperty('create_vulnerability');
+  });
+
+  it('hides it from a key without vulnerability.write, and without a caller', () => {
+    expect(writeTools(allowWrite, ['vulnerability.read']).tools).not.toHaveProperty(
+      'create_vulnerability',
+    );
+    expect(agentToolWith().getMcpTools('w1', allowWrite)).not.toHaveProperty(
+      'create_vulnerability',
+    );
+  });
+
+  it('is never offered to a chat run', () => {
+    const chat = agentToolWith({
+      connectorRegistry: { getAgentConnectors: () => [] },
+    }).getTools('w1', 'u1', AgentMode.AGENT, undefined, 'c1');
+    expect(chat).not.toHaveProperty('create_vulnerability');
+  });
+
+  it('records the finding over MCP with the key, owner and client name', async () => {
+    const { tools, createManual } = writeTools(allowWrite);
+
+    await expect(run(tools)).resolves.toMatchObject({
+      status: 'created',
+      vulnerabilityId: 'v-1',
+    });
+    expect(createManual).toHaveBeenCalledWith(
+      expect.objectContaining({ assetId: input.assetId, externalRef: 'run-7' }),
+      {
+        workspaceId: 'w1',
+        actorUserId: 'u-1',
+        channel: 'mcp',
+        apiKeyId: 'key-1',
+        clientName: 'claude-code 2.1.0',
+      },
+    );
+  });
+
+  it.each([
+    ['revoked', () => Promise.reject(new UnauthenticatedError('Invalid API key'))],
+    ['downgraded', () => Promise.resolve(['vulnerability.read'])],
+  ])('refuses the call once the key is %s, without recording', async (_label, ceiling) => {
+    const { tools, createManual } = writeTools(ceiling);
+
+    await expect(run(tools)).resolves.toHaveProperty('error');
+    expect(createManual).not.toHaveBeenCalled();
   });
 });
 
@@ -1030,5 +1249,48 @@ describe('renamed tools', () => {
         withoutDisabledTools(tools, { disabledTools: ['run_tool'] } as never),
       ),
     ).toEqual(['enumerate_assets']);
+  });
+
+  it.each([
+    ['transition_step', 'transition_todo'],
+    ['append_step', 'append_todo'],
+    ['update_planner_todos', 'set_todos'],
+  ])('maps the plan tool %s to %s', (old, current) => {
+    expect(currentToolName(old)).toBe(current);
+  });
+
+  it('leaves a current tool name alone', () => {
+    for (const name of ['set_todos', 'transition_todo', 'prove_goal', 'query_attack_surface']) {
+      expect(currentToolName(name)).toBe(name);
+    }
+  });
+
+  it('turns off the new todo tool when the user had turned off its old name', () => {
+    const tools = { set_todos: {}, transition_todo: {}, append_todo: {}, ask_operator: {} };
+    expect(
+      Object.keys(
+        withoutDisabledTools(tools, {
+          disabledTools: ['update_planner_todos', 'transition_step'],
+        } as never),
+      ),
+    ).toEqual(['append_todo', 'ask_operator']);
+  });
+
+  it('keeps set_todos for a user who had turned off formulate_plan or scrap_plan', () => {
+    // The user no longer approves a plan: those tools are retired, not renamed to set_todos
+    const tools = { set_todos: {}, transition_todo: {} };
+    for (const retired of ['formulate_plan', 'scrap_plan']) {
+      expect(currentToolName(retired)).toBe(retired);
+      expect(
+        Object.keys(withoutDisabledTools(tools, { disabledTools: [retired] } as never)),
+      ).toEqual(['set_todos', 'transition_todo']);
+    }
+  });
+
+  it('refuses a live tool that takes an old name back', () => {
+    expect(isRenamedToolName('formulate_plan')).toBe(true);
+    expect(isRenamedToolName('scrap_plan')).toBe(true);
+    expect(isRenamedToolName('transition_step')).toBe(true);
+    expect(isRenamedToolName('transition_todo')).toBe(false);
   });
 });

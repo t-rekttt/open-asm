@@ -19,8 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/launcher"
 	"google.golang.org/grpc"
 	pb "oasm-worker/internal/gen/jobs_registry"
 	"oasm-worker/internal/gen/workers"
@@ -34,8 +32,8 @@ var (
 )
 
 // connectorResourceHeadroom is the share of the node's CPU/RAM the worker will
-// reserve for connector containers. The rest is left for the worker itself, its
-// legacy (in-process) tool jobs and the OS. Admission then uses each container's
+// reserve for connector containers. The rest is left for the worker itself,
+// agent host commands and the OS. Admission then uses each container's
 // declared manifest limit as its request, so a burst of memory-heavy images
 // (e.g. nuclei 4GiB) cannot exhaust RAM.
 const connectorResourceHeadroom = 0.8
@@ -77,8 +75,6 @@ func connectInternalNetwork(ctx context.Context, grpcClient *grpcclient.Client, 
 
 func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 	log := NewTuiLogger(events, "System")
-	screenshotLog = NewTuiLogger(events, "Screenshot")
-	screenshotPublicOnly = cfg.AgentSandbox
 	directTargetsPublicOnly = cfg.AgentSandbox
 	if allow, err := egress.ParseAllow(cfg.EgressAllow); err == nil {
 		directTargetsAllow = allow
@@ -95,55 +91,13 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 	} else if cfg.TLS.CAFile != "" || cfg.TLS.CertFile != "" {
 		log.Warning("TLS files are set but WORKER_TLS_ENABLED is off: dialing core-api in plaintext")
 	}
-	grpcClient, err := grpcclient.NewClient(cfg.ApiKey, fmt.Sprintf("%s:%d", cfg.GrpcHost, cfg.GrpcPort), cfg.ToolPath, log, dialOpts...)
+	grpcClient, err := grpcclient.NewClient(cfg.ApiKey, fmt.Sprintf("%s:%d", cfg.GrpcHost, cfg.GrpcPort), log, dialOpts...)
 	if err != nil {
 		log.ErrorE("Failed to create OASM client", err)
 		return
 	}
 	grpcClient.SetRunMode(cfg.Mode)
 	grpcClient.SetName(cfg.Name)
-
-	// ponytail: lazy browser singleton — avoids ~300MB chromium resident when no screenshot jobs.
-	var (
-		browserOnce    sync.Once
-		lazyBrowser    *rod.Browser
-		lazyLauncher   *launcher.Launcher
-		browserInitErr error
-	)
-	getBrowser := func() (*rod.Browser, error) {
-		browserOnce.Do(func() {
-			log.Info("Initializing headless browser (lazy)...")
-			lazyBrowser, lazyLauncher, browserInitErr = launchBrowser(log)
-		})
-		if browserInitErr != nil {
-			return nil, browserInitErr
-		}
-		if lazyBrowser == nil {
-			return nil, fmt.Errorf("browser not initialized")
-		}
-		return lazyBrowser, nil
-	}
-
-	// Agent browser sessions: own Chromium, separate from screenshot jobs, and
-	// outlive remote execute stream reconnects.
-	agentBrowser := newAgentBrowsers(log, func() (*rod.Browser, func(), error) {
-		log.Info("Initializing agent browser (lazy)...")
-		b, l, err := launchBrowser(log, agentBrowserFlags(cfg.AgentSandbox))
-		if err != nil {
-			return nil, nil, err
-		}
-		return b, func() {
-			// Bounded: a hung Chromium must not stall the relaunch or exit.
-			cctx, cancel := context.WithTimeout(context.Background(), browserCleanupTimeout)
-			defer cancel()
-			_ = b.Context(cctx).Close()
-			l.Kill()
-			l.Cleanup()
-		}, nil
-	})
-	// A sandboxed worker may serve other workspaces, and its local network is
-	// not theirs to browse: sessions there reach only public addresses.
-	agentBrowser.publicOnly = cfg.AgentSandbox
 
 	workspaceRoot, err := filepath.Abs(cfg.WorkspaceRoot)
 	if err != nil {
@@ -161,17 +115,18 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 		log.ErrorE("Failed to resolve tool path", err)
 		return
 	}
-
-	// Set before any job goroutine starts; read-only afterwards.
-	builtinResolvers, err = dnsresolver.Load(cfg.DNSResolvers)
-	if err != nil {
-		log.ErrorE("Invalid WORKER_DNS_RESOLVERS", err)
+	// Nothing is downloaded into it any more, but agent host commands put it on
+	// PATH and the agent sandbox bind-mounts it, so it must exist.
+	if err := os.MkdirAll(toolPath, 0o755); err != nil {
+		log.ErrorE("Failed to create tool path", err)
 		return
 	}
-	if len(builtinResolvers) > 0 {
-		log.Info("Built-in naabu DNS resolvers: %s", strings.Join(builtinResolvers, ", "))
-	} else {
-		log.Warning("Built-in naabu DNS resolvers: tool defaults (public resolvers); scans fail where outbound DNS to them is blocked")
+
+	if dns := strings.TrimSpace(cfg.DNSResolvers); dns != "" && !strings.EqualFold(dns, dnsresolver.Off) {
+		if _, err := dnsresolver.ParseOverride(dns); err != nil {
+			log.ErrorE("Invalid WORKER_DNS_RESOLVERS", err)
+			return
+		}
 	}
 
 	ready := make(chan bool, 1)
@@ -196,6 +151,13 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 		// before Connect for the life of the process.
 		upstreamIn = capabilityInputs{Mode: cfg.Mode, ConnectorNetwork: cfg.ConnectorNetwork}
 		upstreamRT *runtime.DockerRuntime
+		// prePull pulls core's preinstalled images after each join (nil
+		// without Docker).
+		prePull *prePuller
+		// agentBrowser runs agent browser sessions; browserCall is it as the
+		// remote execute handler sees it, untyped nil when unavailable.
+		agentBrowser *browserMCP
+		browserCall  browserCaller
 	)
 
 	semaphore := make(chan struct{}, cfg.MaxConcurrency)
@@ -288,9 +250,9 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 						grpcClient.ReleaseJob(j.GetId())
 						<-semaphore
 					}
-					hadJob, usedAsync := processJob(sc, j, grpcClient, getBrowser, toolPath, events, mgr, proxy, releaseSem)
+					hadJob, usedAsync := processJob(sc, j, grpcClient, events, mgr, proxy, releaseSem)
 					if !usedAsync {
-						releaseSem() // Legacy: release at return
+						releaseSem() // refused before a container started
 					}
 					// Connector path: semaphore released by completion handler asynchronously.
 					select {
@@ -376,12 +338,6 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 				log.Success("Connected to internal network: %s", cfg.Network)
 			}
 
-			if err := grpcClient.DownloadTools(sessionCtx); err != nil {
-				log.ErrorE("Download tools failed", err)
-				sessionCancel()
-				return nil, nil
-			}
-
 			runTool := func(sessionID string, run *workers.ToolRun, send toolResultSender) {
 				runCtx, done, ok := toolRuns.start(sessionCtx, sessionID)
 				if !ok {
@@ -395,7 +351,7 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 					runAgentTool(runCtx, sessionID, grpcClient.OwnerID(), run, events, mgr, proxy, send)
 				}()
 			}
-			go startRemoteExecuteHandler(sessionCtx, grpcClient, workspaceRoot, toolPath, cmdSandbox, agentEgress, agentBrowser, events, runTool, toolRuns.cancel)
+			go startRemoteExecuteHandler(sessionCtx, grpcClient, workspaceRoot, toolPath, cmdSandbox, agentEgress, browserCall, events, runTool, toolRuns.cancel)
 			return sessionCtx, sessionCancel
 		},
 		startPoller: func(sessionCtx context.Context) context.CancelFunc {
@@ -426,7 +382,7 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 	// CLI workers may not have Docker installed — they run built-in tools only.
 	if cfg.Mode == "node" {
 		// Start connector gRPC server for Docker connectors.
-		// Non-fatal: worker can still operate legacy path without connector server.
+		// Non-fatal: agent commands still run; connector jobs need the server.
 		proxy = connector.NewProxy()
 		proxy.SetLogger(log)
 		// Port containers dial back on: the configured one, or the OS-assigned
@@ -464,9 +420,8 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 		}
 
 		// Construct Docker runtime + execution manager for connector (image-based) jobs.
-		// ponytail: when legacy command path retires, limit moves into Manager and semaphore dies.
-		// Manager maxConcurrency=0 (unlimited) — the worker semaphore at :145 is the SOLE
-		// concurrency gate for both legacy and connector paths.
+		// Manager maxConcurrency=0 (unlimited): the worker's job semaphore is the
+		// sole concurrency gate for registry jobs.
 		var mgrInit *execution.Manager
 		if proxy != nil {
 			// ConnectorAddr is an explicit override for the address containers use to reach
@@ -481,6 +436,7 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 				mgrInit = execution.NewManager(dockerRT, 0)
 				mgrInit.SetLogger(log)
 				dockerRT.SetLogger(log)
+				dockerRT.ConfigureDNSResolvers(dnsresolver.Explicit(cfg.DNSResolvers))
 				// Per-execution single-use connector auth: the Manager mints a
 				// token per execution (before container creation) and the
 				// connector server validates Register against it.
@@ -604,6 +560,13 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 				if cfg.AgentSandbox {
 					agentSandbox, agentSandboxErr = initAgentSandbox(workerCtx, dockerRT, cfg, toolPath, grpcClient, log)
 				}
+				// Every join (re)starts the background pull of the images core
+				// lists, so the first job after an install or upgrade does not
+				// wait on it. Never blocks the join loop or job handling.
+				prePull = newPrePuller(workerCtx, dockerRT, log)
+				grpcClient.SetJoinedHandler(func(images []string) {
+					prePull.Pull(images)
+				})
 			}
 		}
 		mgr = mgrInit
@@ -635,6 +598,20 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 	} else {
 		log.Info("upstream proxies unsupported on this worker: %s", reason)
 	}
+	// Before Connect: Join advertises it and no browser call arrives earlier.
+	if ok, why := agentBrowserCapable(mgr != nil, upstreamRT != nil && upstreamRT.CanRouteUpstream()); ok {
+		agentBrowser = newBrowserMCP(mgr, grpcClient.OwnerID, cfg.AgentSandbox)
+		agentBrowser.log = log
+		agentBrowser.imagePresent = upstreamRT.ImagePresent
+		if prePull != nil {
+			agentBrowser.pullImage = func(ref string) { prePull.Pull([]string{ref}) }
+		}
+		browserCall = agentBrowser
+		log.Success("agent browser sessions run in Obscura containers")
+	} else {
+		log.Info("agent browser unavailable on this worker: %s", why)
+	}
+	grpcClient.SetObscuraBrowser(agentBrowser != nil)
 
 	var telemetryManager telemetry.Manager
 	if mgr != nil {
@@ -676,8 +653,8 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 	grpcClient.SetStreamCancelHandler(func(jobID, reason string) {
 		execID, running := findExecutionByJob(jobID)
 		if !running {
-			// Already finished, or it is a legacy in-process job with no
-			// container to stop. Either way there is nothing to do.
+			// Already finished, or refused before a container started.
+			// Either way there is nothing to do.
 			log.Info("cancel for job %s: no running container execution (reason=%s)", jobID, reason)
 			return
 		}
@@ -747,18 +724,11 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 		agentSandbox.CloseAll(cleanupCtx)
 		cancelCleanup()
 	}
+	if agentBrowser != nil {
+		agentBrowser.Shutdown()
+	}
 	log.Info("All jobs finished")
 
-	agentBrowser.shutdown()
-	if lazyBrowser != nil {
-		if err := lazyBrowser.Close(); err != nil {
-			log.Warning("Browser close: %v", err)
-		}
-	}
-	if lazyLauncher != nil {
-		lazyLauncher.Kill()
-		lazyLauncher.Cleanup()
-	}
 	// Shutdown drain: workerCancel() below only stops the pool SweepLoop —
 	// without an explicit drain every idle pooled container would outlive the
 	// worker (up-forever orphans). All jobs are done (wg.Wait above), so drain

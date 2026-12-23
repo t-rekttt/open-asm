@@ -57,10 +57,29 @@ const addKeysToTokens = (lines: ThemedToken[][]): KeyedLine[] =>
     })),
   }));
 
+/**
+ * With dual themes Shiki returns `fg` as a declaration list
+ * ("#24292e;--shiki-dark:#e1e4e8"), not a colour. Assigned to `color` as is,
+ * the browser drops the whole value and `--shiki-dark` is never defined, so
+ * the `dark:` classes below resolve to nothing. Split it into the light colour
+ * and its CSS variables.
+ */
+export const themeColorStyle = (value: string): CSSProperties => {
+  const [color, ...declarations] = value.split(";");
+  const style: Record<string, string> = { color: color.trim() };
+  for (const declaration of declarations) {
+    const at = declaration.indexOf(":");
+    if (at > 0) {
+      style[declaration.slice(0, at).trim()] = declaration.slice(at + 1).trim();
+    }
+  }
+  return style as CSSProperties;
+};
+
 // Token rendering component
 const TokenSpan = ({ token }: { token: ThemedToken }) => (
   <span
-    className="dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)]"
+    className="dark:!text-[var(--shiki-dark)]"
     style={
       {
         backgroundColor: token.bgColor,
@@ -117,7 +136,6 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
 interface TokenizedCode {
   tokens: ThemedToken[][];
   fg: string;
-  bg: string;
 }
 
 interface CodeBlockContextType {
@@ -141,10 +159,24 @@ const tokensCache = new Map<string, TokenizedCode>();
 // Subscribers for async token updates
 const subscribers = new Map<string, Set<(result: TokenizedCode) => void>>();
 
-const getTokensCacheKey = (code: string, language: BundledLanguage) => {
-  const start = code.slice(0, 100);
-  const end = code.length > 100 ? code.slice(-100) : "";
-  return `${language}:${code.length}:${start}:${end}`;
+/**
+ * The whole text is the key. A key from the length plus the first and last
+ * 100 characters let two different bodies share tokens, so a viewer could
+ * show one response's content under another (two near-identical evidence
+ * responses differ only in the middle).
+ */
+export const getTokensCacheKey = (code: string, language: BundledLanguage) =>
+  `${language}:${code}`;
+
+/** Oldest entries go first, so a long session does not keep every body it showed. */
+const TOKENS_CACHE_MAX = 200;
+
+const rememberTokens = (key: string, tokenized: TokenizedCode) => {
+  if (tokensCache.size >= TOKENS_CACHE_MAX) {
+    const oldest = tokensCache.keys().next().value;
+    if (oldest !== undefined) tokensCache.delete(oldest);
+  }
+  tokensCache.set(key, tokenized);
 };
 
 const getHighlighter = (
@@ -166,7 +198,6 @@ const getHighlighter = (
 
 // Create raw tokens for immediate display while highlighting loads
 const createRawTokens = (code: string): TokenizedCode => ({
-  bg: "transparent",
   fg: "inherit",
   tokens: code.split("\n").map((line) =>
     line === ""
@@ -219,13 +250,12 @@ export const highlightCode = (
       });
 
       const tokenized: TokenizedCode = {
-        bg: result.bg ?? "transparent",
         fg: result.fg ?? "inherit",
         tokens: result.tokens,
       };
 
       // Cache the result
-      tokensCache.set(tokensCacheKey, tokenized);
+      rememberTokens(tokensCacheKey, tokenized);
 
       // Notify all subscribers
       const subs = subscribers.get(tokensCacheKey);
@@ -255,12 +285,11 @@ const CodeBlockBody = memo(
     showLineNumbers: boolean;
     className?: string;
   }) => {
+    // The surface comes from the container (`bg-background`), so the block
+    // follows the app theme instead of a fixed GitHub light/dark fill.
     const preStyle = useMemo(
-      () => ({
-        backgroundColor: tokenized.bg,
-        color: tokenized.fg,
-      }),
-      [tokenized.bg, tokenized.fg]
+      () => themeColorStyle(tokenized.fg),
+      [tokenized.fg]
     );
 
     const keyedLines = useMemo(
@@ -271,7 +300,7 @@ const CodeBlockBody = memo(
     return (
       <pre
         className={cn(
-          "dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)] m-0 p-4 text-sm",
+          "dark:!text-[var(--shiki-dark)] m-0 bg-transparent p-4 text-sm",
           className
         )}
         style={preStyle}
@@ -309,7 +338,7 @@ export const CodeBlockContainer = ({
 }: HTMLAttributes<HTMLDivElement> & { language: string }) => (
   <div
     className={cn(
-      "group relative w-full overflow-hidden rounded-md border bg-background text-foreground",
+      "group relative w-full overflow-hidden rounded-md border bg-code text-foreground",
       className
     )}
     data-language={language}
@@ -329,7 +358,7 @@ export const CodeBlockHeader = ({
 }: HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex items-center justify-between border-b bg-muted/80 px-3 py-2 text-muted-foreground text-xs",
+      "flex items-center justify-between border-b bg-code-header px-3 py-2 text-muted-foreground text-xs",
       className
     )}
     {...props}

@@ -26,6 +26,7 @@ import { ProjectScopeSelect } from './project-scope-select';
 import { WorkerSelect } from './worker-select';
 import { LoadingSkeleton } from './chat-skeletons';
 import { StreamError } from './chat-stream-error';
+import { InterruptedNotice, isInterrupted } from './chat-interrupted-notice';
 import { ThinkingLabel, TypingDots, getTextContent } from './chat-helpers';
 import {
   Reasoning,
@@ -72,8 +73,9 @@ interface ChatConversationProps {
   /** Required with `inputValue` */
   onInputValueChange?: (value: string) => void;
   todos?: AgentTodoItem[];
-  /** Goal of the plan, pinned in the todo panel */
+  /** Goal of the conversation, pinned in the todo panel */
   goal?: string | null;
+  /** Only while the side panel's Exploration tab (which lists them) is not on screen */
   showTodoAboveInput?: boolean;
   /** Shown by an empty chat instead of the "Security AI ready" note */
   emptyState?: ReactNode;
@@ -354,6 +356,12 @@ export const ChatConversation = ({
                 </motion.div>
               )}
             </>
+          )}
+
+          {!isStreaming && !streamError && isInterrupted(messages) && (
+            <InterruptedNotice
+              onContinue={() => onSendMessage(t('agents.interrupted.prompt'))}
+            />
           )}
 
           {(streamError || isRetrying) && (

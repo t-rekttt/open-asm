@@ -155,6 +155,12 @@ export default function ToolDetail() {
     }
   };
 
+  const openConfigurationTab = () =>
+    navigate({
+      search: (prev) => ({ ...prev, tab: 'configuration' }),
+      replace: true,
+    });
+
   if (isLoading) {
     return <ToolDetailSkeleton />;
   }
@@ -191,6 +197,11 @@ export default function ToolDetail() {
     // their own visibility condition — they render nothing until data exists.
   ].filter((tab) => tab.visible);
 
+  // A preinstalled connector is presented as a built-in tool.
+  const displayType = tool.preinstalled
+    ? ToolsControllerGetManyToolsType.built_in
+    : tool.type;
+
   // Format type for display
   const formatType = (type: string) => {
     switch (type) {
@@ -204,7 +215,7 @@ export default function ToolDetail() {
   };
 
   return (
-    <Page documentTitle={tool.name}>
+    <Page documentTitle={tool.displayName ?? tool.name}>
       <div className="mb-4 space-y-4">
         {/* Hero: logo, name, badges, meta + install CTA */}
         <Card>
@@ -223,7 +234,7 @@ export default function ToolDetail() {
                 <div className="min-w-0 space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 className="text-2xl font-semibold tracking-tight">
-                      {tool.name}
+                      {tool.displayName ?? tool.name}
                     </h1>
                     {tool.isOfficialSupport && (
                       <span
@@ -255,7 +266,7 @@ export default function ToolDetail() {
                     {tool.type && (
                       <Badge variant="secondary" className="gap-1">
                         <Box />
-                        {formatType(tool.type)}
+                        {formatType(displayType)}
                       </Badge>
                     )}
                   </div>
@@ -265,6 +276,11 @@ export default function ToolDetail() {
                 tool={tool}
                 workspaceId={selectedWorkspaceId || ''}
                 onInstallChange={handleInstallChange}
+                // Preinstalled connectors have no install step: Config opens
+                // the Configuration tab (shown only with a config schema).
+                onConfigure={
+                  tool.preinstalled ? openConfigurationTab : undefined
+                }
               />
             </div>
           </CardContent>

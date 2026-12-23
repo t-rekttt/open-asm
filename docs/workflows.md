@@ -133,8 +133,10 @@ capabilities:
     produces: [vulnerability]
 ```
 
-The built-in tools declare the same in
-`core-api/src/modules/tools/tools-provider/built-in-tools.ts`:
+No tool is built in (`core-api/src/modules/tools/tools-provider/built-in-tools.ts`
+is empty). `subfinder`, `httpx`, `naabu` and `screenshot` are connectors with
+`preinstalled: true` in their manifest, so every workspace has them. They
+declare these inputs and outputs:
 
 | Tool | Takes | Finds |
 | --- | --- | --- |

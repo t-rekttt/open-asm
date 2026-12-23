@@ -16,6 +16,7 @@ describe('AgentsApprovalsService', () => {
   let redisStore: Map<string, string>;
   let redisSets: Map<string, Set<string>>;
   let redisDown: boolean;
+  let redisClient: Record<string, jest.Mock>;
   let service: AgentsApprovalsService;
 
   const ctx = (mode: AgentApprovalMode): ApprovalContext => ({
@@ -92,11 +93,40 @@ describe('AgentsApprovalsService', () => {
         guard();
         return Promise.resolve(redisSets.get(key)?.has(member) ? 1 : 0);
       }),
+      get: jest.fn((key: string) => {
+        guard();
+        return Promise.resolve(redisStore.get(key) ?? null);
+      }),
       expire: jest.fn(() => Promise.resolve(1)),
+      // MULTI/EXEC: the queued commands run together at exec(), whose reply is
+      // one [error, result] pair per command
+      multi: jest.fn(() => {
+        const queued: Array<() => unknown> = [];
+        const chain = {
+          sadd: (key: string, member: string) => {
+            queued.push(() => cacheClient.sadd(key, member));
+            return chain;
+          },
+          expire: (key: string, seconds: number) => {
+            queued.push(() => cacheClient.expire(key, seconds));
+            return chain;
+          },
+          exec: () => {
+            guard();
+            return Promise.all(
+              queued.map((run) =>
+                Promise.resolve(run()).then((result) => [null, result]),
+              ),
+            );
+          },
+        };
+        return chain;
+      }),
     };
+    redisClient = cacheClient;
     service = new AgentsApprovalsService(
       repo as never,
-      { cacheClient } as never,
+      { cacheClient, publish: jest.fn(() => Promise.resolve(0)) } as never,
     );
   });
 
@@ -225,164 +255,26 @@ describe('AgentsApprovalsService', () => {
     ).resolves.toMatchObject({ allowed: false });
   });
 
-  it('refuses every call in Agent mode until a todo step is in progress', async () => {
+  it('does not gate calls on a todo: the todo list is context, not a permission', async () => {
     const emitter = new EventEmitter();
     const prompt = jest.fn();
     emitter.on('approval-required', prompt);
-    let started = false;
-    const needsTodo = () => Promise.resolve(!started);
 
-    for (const mode of [AgentApprovalMode.AUTO, AgentApprovalMode.MANUAL]) {
-      await expect(
-        service.authorize(
-          'enumerate_assets {}',
-          't1',
-          { ...ctx(mode), needsTodo },
-          emitter,
-          { tool: 'enumerate_assets', readOnly: true },
-        ),
-      ).resolves.toEqual({ allowed: false, todoRequired: true });
-    }
-    expect(prompt).not.toHaveBeenCalled();
-
-    started = true;
     await expect(
       service.authorize(
-        'nmap host',
-        't2',
-        { ...ctx(AgentApprovalMode.AUTO), needsTodo },
-        emitter,
-      ),
-    ).resolves.toEqual({ allowed: true });
-  });
-
-  describe('plan approval', () => {
-    const steps = ['Enumerate subdomains', 'Scan open ports'];
-
-    const ask = (emitter: EventEmitter, signal?: AbortSignal) =>
-      service.requestPlanApproval(
-        steps,
+        'enumerate_assets {}',
         't1',
         ctx(AgentApprovalMode.MANUAL),
         emitter,
-        signal,
-      );
-
-    it('shows the plan and returns the run mode the user picked', async () => {
-      const emitter = new EventEmitter();
-      const events: Array<Record<string, unknown>> = [];
-      emitter.on('approval-required', (e: { approvalId: string }) => {
-        events.push(e);
-        service.decidePlan(e.approvalId, 'w1', 'u1', {
-          allowed: true,
-          mode: AgentApprovalMode.AUTO,
-        });
-      });
-
-      await expect(ask(emitter)).resolves.toEqual({
-        allowed: true,
-        mode: AgentApprovalMode.AUTO,
-      });
-      expect(events[0]).toMatchObject({
-        kind: 'plan',
-        tool: 'formulate_plan',
-        toolCallId: 't1',
-        plan: steps,
-      });
-      // plans are one-off: nothing is remembered
-      expect(rows).toHaveLength(0);
-    });
-
-    it('defaults an approval to manual mode', async () => {
-      const emitter = new EventEmitter();
-      emitter.on('approval-required', (e: { approvalId: string }) => {
-        service.decidePlan(e.approvalId, 'w1', 'u1', { allowed: true });
-      });
-      await expect(ask(emitter)).resolves.toEqual({
-        allowed: true,
-        mode: AgentApprovalMode.MANUAL,
-      });
-    });
-
-    it('passes the rejection message back to the agent', async () => {
-      const emitter = new EventEmitter();
-      emitter.on('approval-required', (e: { approvalId: string }) => {
-        service.decidePlan(e.approvalId, 'w1', 'u1', {
-          allowed: false,
-          mode: AgentApprovalMode.AUTO,
-          feedback: 'skip the port scan',
-        });
-      });
-      await expect(ask(emitter)).resolves.toEqual({
-        allowed: false,
-        feedback: 'skip the port scan',
-      });
-    });
-
-    it('rejects when the client leaves or nobody answers', async () => {
-      const abort = new AbortController();
-      const left = ask(new EventEmitter(), abort.signal);
-      abort.abort();
-      await expect(left).resolves.toEqual({ allowed: false });
-
-      const ignored = ask(new EventEmitter());
-      jest.advanceTimersByTime(APPROVAL_TIMEOUT_MS);
-      await expect(ignored).resolves.toEqual({ allowed: false });
-
-      await expect(
-        service.requestPlanApproval(steps, 't1', ctx(AgentApprovalMode.MANUAL)),
-      ).resolves.toEqual({ allowed: false });
-    });
-
-    it("does not let another user decide someone else's plan", () => {
-      const emitter = new EventEmitter();
-      let approvalId = '';
-      emitter.on('approval-required', (e: { approvalId: string }) => {
-        approvalId = e.approvalId;
-      });
-      void ask(emitter);
-
-      expect(() =>
-        service.decidePlan(approvalId, 'w1', 'u2', { allowed: true }),
-      ).toThrow('Plan approval not found');
-      expect(() =>
-        service.decidePlan(approvalId, 'w2', 'u1', { allowed: true }),
-      ).toThrow('Plan approval not found');
-      expect(() =>
-        service.decidePlan('unknown', 'w1', 'u1', { allowed: true }),
-      ).toThrow('Plan approval not found');
-    });
-
-    it('answers a plan once', async () => {
-      const emitter = new EventEmitter();
-      let approvalId = '';
-      emitter.on('approval-required', (e: { approvalId: string }) => {
-        approvalId = e.approvalId;
-      });
-      const decision = ask(emitter);
-      service.decidePlan(approvalId, 'w1', 'u1', { allowed: true });
-      await decision;
-      expect(() =>
-        service.decidePlan(approvalId, 'w1', 'u1', { allowed: false }),
-      ).toThrow('Plan approval not found');
-    });
-
-    it('tells the client an answered prompt is done', async () => {
-      const emitter = new EventEmitter();
-      const resolved: string[] = [];
-      emitter.on('approval-required', (e: { approvalId: string }) => {
-        service.decidePlan(e.approvalId, 'w1', 'u1', { allowed: true });
-      });
-      emitter.on('approval-resolved', (e: { approvalId: string }) =>
-        resolved.push(e.approvalId),
-      );
-
-      await ask(emitter);
-      // Without it, a client reconnecting mid-run replays the prompt and
-      // shows a dialog it can never answer
-      expect(resolved).toHaveLength(1);
-    });
+        { tool: 'enumerate_assets', readOnly: true },
+      ),
+    ).resolves.toEqual({ allowed: true });
+    await expect(
+      service.authorize('nmap host', 't2', ctx(AgentApprovalMode.AUTO), emitter),
+    ).resolves.toEqual({ allowed: true });
+    expect(prompt).not.toHaveBeenCalled();
   });
+
 
   it('keeps "allow all" until the mode changes', async () => {
     const emitter = new EventEmitter();
@@ -417,7 +309,10 @@ describe('AgentsApprovalsService', () => {
       );
     });
     await service.authorize('a', 't1', ctx(AgentApprovalMode.MANUAL), emitter);
-    expect([...redisStore.keys()]).toEqual(['agents:approval:all:c1']);
+    // Bookkeeping of the answered prompt expires on its own; "allow all" is what stays
+    expect(
+      [...redisStore.keys()].filter((key) => !key.includes(':decided:')),
+    ).toEqual(['agents:approval:all:c1']);
   });
 
   it('asks again when redis is unavailable', async () => {
@@ -817,7 +712,118 @@ describe('AgentsApprovalsService', () => {
     });
   });
 
+  describe('plan approvals are gone', () => {
+    it('has no plan prompt API: the user does not approve a plan', () => {
+      const api = service as unknown as Record<string, unknown>;
+      expect(api.requestPlanApproval).toBeUndefined();
+      expect(api.decidePlan).toBeUndefined();
+    });
+
+    it('ignores a settle-plan sync message left by an older instance', async () => {
+      const emitter = new EventEmitter();
+      const prompts: Array<{ approvalId: string; kind?: string }> = [];
+      emitter.on('approval-required', (e: { approvalId: string }) =>
+        prompts.push(e),
+      );
+      let settled = false;
+      void service
+        .authorize('nmap host', 't1', ctx(AgentApprovalMode.MANUAL), emitter)
+        .then(() => {
+          settled = true;
+        });
+      await new Promise((r) => setImmediate(r));
+
+      (service as unknown as { handleSync(raw: string): void }).handleSync(
+        JSON.stringify({
+          type: 'settle-plan',
+          approvalId: prompts[0].approvalId,
+          decision: { allowed: true },
+          from: 'another-instance',
+        }),
+      );
+      await new Promise((r) => setImmediate(r));
+
+      expect(settled).toBe(false);
+      expect(prompts[0].kind).toBeUndefined();
+    });
+
+    it('only command prompts are stored, so a plan-kind record is not an approval', async () => {
+      redisStore.set(
+        'agents:approval:pending:p1',
+        JSON.stringify({
+          kind: 'plan',
+          userId: 'u1',
+          workspaceId: 'w1',
+          conversationId: 'c1',
+        }),
+      );
+      await expect(
+        service.decide(
+          'p1',
+          AgentCommandApprovalStatus.APPROVED,
+          'w1',
+          'u1',
+        ),
+      ).rejects.toThrow('Approval not found');
+    });
+  });
+
+  it('settles the command prompt of a deleted conversation as rejected and tells the UI', async () => {
+    const emitter = new EventEmitter();
+    const resolved: string[] = [];
+    emitter.on('approval-resolved', (e: { approvalId: string }) =>
+      resolved.push(e.approvalId),
+    );
+    const waiting = service.authorize(
+      'nmap host',
+      't1',
+      ctx(AgentApprovalMode.MANUAL),
+      emitter,
+    );
+    await new Promise((r) => setImmediate(r));
+
+    await service.forgetConversations(['c1'], 'w1', 'u1');
+
+    await expect(waiting).resolves.toMatchObject({ allowed: false });
+    expect(resolved).toHaveLength(1);
+  });
+
   describe('allow a tool for the conversation', () => {
+    it('stores the allowed tool and its expiry in one transaction', async () => {
+      const emitter = new EventEmitter();
+      const prompts: { approvalId: string }[] = [];
+      emitter.on('approval-required', (e: { approvalId: string }) =>
+        prompts.push(e),
+      );
+      const first = service.authorize(
+        'fetch {}',
+        't1',
+        ctx(AgentApprovalMode.MANUAL),
+        emitter,
+        { tool: 'fetch', input: {} },
+      );
+      await new Promise((r) => setImmediate(r));
+
+      await service.decide(
+        prompts[0].approvalId,
+        AgentCommandApprovalStatus.APPROVED,
+        'w1',
+        'u1',
+        { allowTool: true },
+      );
+      await first;
+
+      expect(redisClient.multi).toHaveBeenCalledTimes(1);
+      expect(redisClient.sadd).toHaveBeenCalledWith(
+        'agents:approval:tools:c1',
+        'fetch',
+      );
+      expect(redisClient.expire).toHaveBeenCalledWith(
+        'agents:approval:tools:c1',
+        7 * 24 * 60 * 60,
+      );
+    });
+
     const call = (
       command: string,
       tool: string,

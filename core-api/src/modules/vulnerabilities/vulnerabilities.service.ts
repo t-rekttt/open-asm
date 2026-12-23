@@ -1,6 +1,7 @@
 import { DefaultMessageResponseDto } from '@/common/dtos/default-message-response.dto';
 import {
   type GetManyBaseResponseDto,
+  pageWindow,
   SortOrder,
 } from '@/common/dtos/get-many-base.dto';
 import {
@@ -16,9 +17,11 @@ import {
   VulnerabilityDetectionStatus,
   VulnerabilityEventType,
   VulnerabilityReviewStatus,
+  VulnerabilitySourceChannel,
   VulnerabilitySourceKind,
 } from '@/common/enums/enum';
 import { getManyResponse } from '@/common/utils/get-many-response.util';
+import { containsLikePattern } from '@/common/utils/like-pattern.util';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -63,13 +66,21 @@ import { VulnerabilityDismissal } from './entities/vulnerability-dismissal.entit
 import { VulnerabilityEvent } from './entities/vulnerability-event.entity';
 import { Vulnerability } from './entities/vulnerability.entity';
 import { openVulnerabilityCondition } from './open-vulnerability';
-import { compileVulnerabilityFilter } from './vulnerability-filter';
+import {
+  collectStatusConditions,
+  compileVulnerabilityFilter,
+  filterSelectsReviewStatus,
+} from './vulnerability-filter';
 import {
   insertInChunks,
   loadVulnerabilitySettings,
 } from './vulnerability-lifecycle';
-import { vulnerabilityStatusCondition } from './vulnerability-status';
+import {
+  VulnerabilityStatus,
+  vulnerabilityStatusCondition,
+} from './vulnerability-status';
 import { InvalidInputError, NotFoundError } from '@/common/errors/domain.errors';
+import { withStatementTimeout } from '@/common/utils/statement-timeout';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -227,8 +238,14 @@ export class VulnerabilitiesService {
   /**
    * Lists the workspace's vulnerabilities. `status` defaults to open; every
    * status but pending_review/rejected implies an approved finding, so AI
-   * proposals never show up as findings. Each row carries its dismissal, a
-   * compact source summary and the issue still tracking it.
+   * proposals never show up as findings. A `status` condition in the filter
+   * tree replaces the legacy param (its default would otherwise silently AND
+   * with the filter): the list then keeps only the approved base. The base is
+   * lifted only when the root is AND and a top-level eq/in `status` condition
+   * selects pending_review/rejected (see `filterSelectsReviewStatus`); in
+   * every other shape those states are unreachable. Each row
+   * carries its dismissal, a compact source summary and the issue still
+   * tracking it.
    */
   async getVulnerabilities(
     query: GetVulnerabilitiesQueryDto,
@@ -266,9 +283,18 @@ export class VulnerabilitiesService {
       .leftJoin('dismissal.user', 'dismissalUser')
       .addSelect(['dismissalUser.id', 'dismissalUser.name', 'dismissalUser.image'])
       .where('targets.workspaceId = :workspaceId', { workspaceId })
-      .andWhere(vulnerabilityStatusCondition(status, 'vulnerabilities'))
       .skip((page - 1) * limit)
       .take(limit);
+
+    const statusInFilter = collectStatusConditions(filter).length > 0;
+    if (!(statusInFilter && filterSelectsReviewStatus(filter))) {
+      queryBuilder.andWhere(
+        vulnerabilityStatusCondition(
+          statusInFilter ? VulnerabilityStatus.ALL : status,
+          'vulnerabilities',
+        ),
+      );
+    }
 
     // Handle severity sorting with proper order
     if (sortBy === 'severity') {
@@ -293,7 +319,7 @@ export class VulnerabilitiesService {
     // Add search query if provided
     if (q) {
       queryBuilder.andWhere('"vulnerabilities"."name" ILIKE :q', {
-        q: `%${q}%`,
+        q: containsLikePattern(q),
       });
     }
 
@@ -367,7 +393,10 @@ export class VulnerabilitiesService {
       );
     }
 
-    const [vulnerabilities, total] = await queryBuilder.getManyAndCount();
+    // A pathological filter is cancelled (400) instead of holding a connection.
+    const [vulnerabilities, total] = await withStatementTimeout(this.dataSource, (runner) =>
+      queryBuilder.setQueryRunner(runner).getManyAndCount(),
+    );
     const ids = vulnerabilities.map((v) => v.id);
     const [sources, openIssues, sightings] = await Promise.all([
       this.sourceSummaries(ids),
@@ -421,11 +450,13 @@ export class VulnerabilitiesService {
 
     const [sourceRows, openIssues, users] = await Promise.all([
       this.dataSource.query<Array<Record<string, unknown>>>(
-        `SELECT s.id, s.kind, s."toolId", t.name AS "toolName", t."logoUrl" AS "toolLogoUrl", s."jobHistoryId",
+        `SELECT s.id, s.kind, s.channel, s."toolId", t.name AS "toolName", t."logoUrl" AS "toolLogoUrl", s."jobHistoryId",
                 s."agentName", s."agentConversationId", s."toolCallIds", s.evidence,
+                s."apiKeyId", k.name AS "apiKeyName", s."clientName", s."externalRef",
                 s."createdAt", u.id AS "userId", u.name AS "userName", u.image AS "userImage"
            FROM "vulnerability_sources" s
            LEFT JOIN "tools" t ON t.id = s."toolId"
+           LEFT JOIN "api_keys" k ON k.id = s."apiKeyId"
            LEFT JOIN "users" u ON u.id = s."createdById"
           WHERE s."vulnerabilityId" = $1
           ORDER BY s."createdAt" ASC`,
@@ -444,6 +475,12 @@ export class VulnerabilitiesService {
       sources: sourceRows.map((row) => ({
         id: row.id as string,
         kind: row.kind as VulnerabilitySourceKind,
+        channel: row.channel as VulnerabilitySourceChannel,
+        apiKey: row.apiKeyId
+          ? { id: row.apiKeyId as string, name: (row.apiKeyName as string) ?? '' }
+          : null,
+        clientName: (row.clientName as string | null) ?? null,
+        externalRef: (row.externalRef as string | null) ?? null,
         tool: row.toolId
           ? {
               id: row.toolId as string,
@@ -533,8 +570,8 @@ export class VulnerabilitiesService {
          JOIN "assets" a ON a.id = v."assetId"
          JOIN "targets" t ON t.id = a."targetId"`;
     const where = `WHERE e."workspaceId" = $1 AND t."workspaceId" = $1${typeFilter}`;
-    const limit = Number(query.limit);
-    const offset = (Number(query.page) - 1) * limit;
+    // Both go into the SQL text, so they are clamped to safe integers whatever the caller passed.
+    const { limit, offset } = pageWindow(query);
 
     const [[{ total }], rows] = await Promise.all([
       this.dataSource.query<Array<{ total: number }>>(
@@ -1008,7 +1045,7 @@ export class VulnerabilitiesService {
     );
   }
 
-  /** Distinct (kind, tool, agent) sources per finding, for list rows. */
+  /** Distinct (kind, tool, agent, MCP client) sources per finding, for list rows. */
   private async sourceSummaries(
     ids: string[],
   ): Promise<Map<string, VulnerabilitySourceSummaryDto[]>> {
@@ -1018,11 +1055,13 @@ export class VulnerabilitiesService {
       Array<{
         vulnerabilityId: string;
         kind: VulnerabilitySourceKind;
+        channel: VulnerabilitySourceChannel;
         toolName: string | null;
         agentName: string | null;
+        clientName: string | null;
       }>
     >(
-      `SELECT DISTINCT s."vulnerabilityId", s.kind, t.name AS "toolName", s."agentName"
+      `SELECT DISTINCT s."vulnerabilityId", s.kind, s.channel, t.name AS "toolName", s."agentName", s."clientName"
          FROM "vulnerability_sources" s
          LEFT JOIN "tools" t ON t.id = s."toolId"
         WHERE s."vulnerabilityId" = ANY($1::uuid[])`,
@@ -1032,8 +1071,10 @@ export class VulnerabilitiesService {
       const list = result.get(row.vulnerabilityId) ?? [];
       list.push({
         kind: row.kind,
+        channel: row.channel,
         toolName: row.toolName ?? null,
         agentName: row.agentName ?? null,
+        clientName: row.clientName ?? null,
       });
       result.set(row.vulnerabilityId, list);
     }

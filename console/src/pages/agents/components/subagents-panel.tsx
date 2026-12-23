@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import {
   SubagentResponseDtoStatus,
   type SubagentResponseDto,
+  type WorkflowResponseDto,
 } from '@/services/apis/gen/queries';
 import {
   CheckCircle2,
@@ -17,7 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
-import { SIDE_PANEL_INDENT, SIDE_PANEL_ROW } from './side-panel-layout';
+import { SIDE_PANEL_ROW } from './side-panel-layout';
 import { SubagentTranscript } from './subagent-transcript';
 import { formatDuration } from './turn-stats-panel';
 import { useT } from '@/lib/i18n-dictionary';
@@ -29,6 +30,24 @@ export const isSubagentActive = (s: SubagentResponseDto) =>
   s.status === SubagentResponseDtoStatus.pending ||
   s.status === SubagentResponseDtoStatus.in_progress;
 
+/**
+ * The todo each run serves, by run id: a workflow node names its todo with
+ * `stepId`, and the todo's own text is what the row shows. A run with no todo
+ * (or one that is gone) is left out.
+ */
+export function stepTitleBySubagent(
+  workflow: Pick<WorkflowResponseDto, 'steps' | 'nodes'> | undefined,
+): Map<string, string> {
+  const titles = new Map<string, string>();
+  if (!workflow) return titles;
+  const steps = new Map(workflow.steps.map((step) => [step.id, step.content]));
+  for (const node of workflow.nodes) {
+    const title = node.stepId ? steps.get(node.stepId) : undefined;
+    if (title) titles.set(node.id, title);
+  }
+  return titles;
+}
+
 export interface SubagentStatusView {
   /** Dictionary key of the status name */
   labelKey: string;
@@ -36,7 +55,10 @@ export interface SubagentStatusView {
   className: string;
 }
 
-export const SUBAGENT_STATUS: Record<SubagentResponseDto['status'], SubagentStatusView> = {
+export const SUBAGENT_STATUS: Record<
+  SubagentResponseDto['status'],
+  SubagentStatusView
+> = {
   pending: {
     labelKey: 'agents.subagents.status.pending',
     icon: Clock,
@@ -77,10 +99,13 @@ function SubagentRow({
   now,
   conversationId,
   embedded,
+  stepTitle,
 }: {
   subagent: SubagentResponseDto;
   now: number;
   conversationId?: string;
+  /** The todo this run serves */
+  stepTitle?: string;
   /** Side panel row: text-sm name and a size-4 icon, like the other tabs */
   embedded: boolean;
 }) {
@@ -89,9 +114,20 @@ function SubagentRow({
   const status = SUBAGENT_STATUS[subagent.status];
   const Icon = status.icon;
   const time = elapsed(subagent, now);
+  const running = isSubagentActive(subagent);
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className={cn(
+        // Each run is its own card: an open transcript stays inside its row
+        embedded &&
+          'overflow-hidden rounded-xl border bg-card/40 transition-colors',
+        embedded && running && 'border-sky-500/40',
+        embedded && open && 'bg-card',
+      )}
+    >
       <CollapsibleTrigger
         disabled={!conversationId}
         className={cn(
@@ -99,6 +135,8 @@ function SubagentRow({
           embedded
             ? SIDE_PANEL_ROW
             : 'flex items-start gap-2 rounded-lg px-2 py-1.5',
+          // A running row stands out from the finished ones
+          running && 'bg-sky-500/5',
         )}
       >
         <Icon
@@ -126,7 +164,17 @@ function SubagentRow({
               />
             )}
           </div>
-          <p className="line-clamp-2 text-xs text-muted-foreground">
+          {stepTitle && (
+            <p className="mt-0.5 line-clamp-1 w-fit max-w-full rounded-md bg-sky-500/10 px-1.5 py-0.5 text-xs font-medium text-sky-600 dark:text-sky-400">
+              {t('agents.subagents.serves', { todo: stepTitle })}
+            </p>
+          )}
+          <p
+            className={cn(
+              'mt-0.5 text-xs text-muted-foreground',
+              open ? 'line-clamp-none' : 'line-clamp-2',
+            )}
+          >
             {subagent.task}
           </p>
         </div>
@@ -136,8 +184,7 @@ function SubagentRow({
           {/* Lined up with the row's text, past its status icon */}
           <div
             className={cn(
-              'pt-2 pr-2 pb-4',
-              embedded ? SIDE_PANEL_INDENT : 'pl-7.5',
+              embedded ? 'border-t px-3 py-3' : 'pt-2 pr-2 pb-4 pl-7.5',
             )}
           >
             <SubagentTranscript
@@ -151,11 +198,47 @@ function SubagentRow({
   );
 }
 
+const PROGRESS_SEGMENTS: Array<{
+  status: SubagentResponseDto['status'];
+  className: string;
+}> = [
+  { status: 'completed', className: 'bg-emerald-500' },
+  { status: 'in_progress', className: 'bg-sky-500 animate-pulse' },
+  { status: 'pending', className: 'bg-muted-foreground/30' },
+  { status: 'failed', className: 'bg-destructive' },
+  { status: 'cancelled', className: 'bg-muted-foreground/50' },
+];
+
+/** The runs at a glance: one bar, a segment per status, in proportion */
+function SubagentProgress({ subagents }: { subagents: SubagentResponseDto[] }) {
+  const t = useT();
+  const done = subagents.filter((s) => s.status === 'completed').length;
+  return (
+    <div
+      role="progressbar"
+      aria-label={t('agents.subagents.title')}
+      aria-valuemin={0}
+      aria-valuemax={subagents.length}
+      aria-valuenow={done}
+      className="flex h-1.5 gap-0.5 overflow-hidden rounded-full"
+    >
+      {PROGRESS_SEGMENTS.map(({ status, className }) => {
+        const count = subagents.filter((s) => s.status === status).length;
+        return count > 0 ? (
+          <span key={status} className={className} style={{ flex: count }} />
+        ) : null;
+      })}
+    </div>
+  );
+}
+
 interface SubagentsPanelProps {
   /** From the conversation detail, kept current by the chat stream */
   subagents: SubagentResponseDto[];
   /** Lets a picked subagent load its transcript */
   conversationId?: string;
+  /** The todo each run serves, by run id (see `stepTitleBySubagent`) */
+  stepTitles?: ReadonlyMap<string, string>;
   /**
    * False lays it out for a side panel tab, which already names it: no card
    * and no header to fold it, just the rows, uncapped. Default true
@@ -168,6 +251,7 @@ interface SubagentsPanelProps {
 export const SubagentsPanel = memo(function SubagentsPanel({
   subagents,
   conversationId,
+  stepTitles,
   collapsible = true,
   className,
 }: SubagentsPanelProps) {
@@ -188,10 +272,11 @@ export const SubagentsPanel = memo(function SubagentsPanel({
   const list = (
     <div
       className={cn(
-        'space-y-0.5',
+        collapsible ? 'space-y-0.5' : 'space-y-2',
         collapsible && 'max-h-72 overflow-y-auto px-1.5 pb-1.5',
       )}
     >
+      {!collapsible && <SubagentProgress subagents={subagents} />}
       {subagents.map((s) => (
         <SubagentRow
           key={s.id}
@@ -199,6 +284,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
           now={now}
           conversationId={conversationId}
           embedded={!collapsible}
+          stepTitle={stepTitles?.get(s.id)}
         />
       ))}
     </div>

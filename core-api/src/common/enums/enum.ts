@@ -41,6 +41,8 @@ export enum ToolCategory {
   VULNERABILITIES = 'vulnerabilities',
   SCREENSHOT = 'screenshot',
   URL_DISCOVERY = 'url_discovery',
+  /** A browser tool (Obscura). No job registry endpoint yet: it is declared so the catalogue can label it. */
+  BROWSER = 'browser',
 }
 
 /**
@@ -145,14 +147,6 @@ export enum JobPriority {
   BACKGROUND = 4,
 }
 
-/**
- * Enum representing API key types
- */
-export enum ApiKeyType {
-  WORKSPACE = 'workspace',
-  MCP = 'mcp',
-}
-
 export enum BullMQName {
   ASSETS_DISCOVERY_SCHEDULE = 'assets-discovery-schedule',
   // Schedules of project workflows (`on.schedule`), one job scheduler per
@@ -173,6 +167,8 @@ export enum BullMQName {
   REPORT_GENERATE = 'report-generate',
   /** Cron schedules of PDF reports, one job scheduler per `report-schedule:<id>`. */
   REPORT_SCHEDULE = 'report-schedule',
+  /** Drains the due rows of `ip_geolocations` (ip-geolocation module). */
+  IP_GEOLOCATION = 'ip-geolocation',
 }
 
 export enum NotificationStatus {
@@ -274,6 +270,17 @@ export enum VulnerabilitySourceKind {
   TOOL = 'tool',
   AI_AGENT = 'ai_agent',
   USER = 'user',
+  /** External MCP agent (Claude Code, Cursor, …). */
+  EXTERNAL_AGENT = 'external_agent',
+}
+
+/** How a finding source reached the platform. */
+export enum VulnerabilitySourceChannel {
+  SCANNER = 'scanner',
+  AGENT = 'agent',
+  CONSOLE = 'console',
+  API = 'api',
+  MCP = 'mcp',
 }
 
 export enum VulnerabilityEventType {
@@ -289,6 +296,8 @@ export enum VulnerabilityEventType {
   MERGED = 'merged',
   VERIFIED_BY_AI = 'verified_by_ai',
   ISSUE_LINKED = 'issue_linked',
+  /** Manual create via console, REST API key, or MCP. */
+  CREATED = 'created',
 }
 
 export enum JobRunType {

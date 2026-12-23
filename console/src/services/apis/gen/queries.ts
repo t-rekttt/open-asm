@@ -641,10 +641,6 @@ export type CreateWorkspaceDto = {
   archivedAt?: string | null;
 };
 
-export type GetApiKeyResponseDto = {
-  apiKey: string;
-};
-
 export type SwaggerPropertyMetadataValue = { [key: string]: unknown };
 
 export type SwaggerPropertyMetadataDescription = { [key: string]: unknown };
@@ -1078,6 +1074,43 @@ export type AssetTag = {
   tool: PickToolIdName;
 };
 
+/**
+ * What the hint is: provider (host belongs to a known provider), spf (policy of an SPF record), verification (domain-ownership token), geo (provider and location of an IP).
+ */
+export type DnsRecordAnnotationDtoKind =
+  (typeof DnsRecordAnnotationDtoKind)[keyof typeof DnsRecordAnnotationDtoKind];
+
+export const DnsRecordAnnotationDtoKind = {
+  provider: 'provider',
+  spf: 'spf',
+  verification: 'verification',
+  geo: 'geo',
+} as const;
+
+export type DnsRecordAnnotationDto = {
+  /** What the hint is: provider (host belongs to a known provider), spf (policy of an SPF record), verification (domain-ownership token), geo (provider and location of an IP). */
+  kind: DnsRecordAnnotationDtoKind;
+  /** Provider, issuer or ISP name. */
+  name?: string;
+  /** SPF policy mode, e.g. strict, soft, neutral. */
+  mode?: string;
+  /** Autonomous system number, e.g. AS13335. */
+  asn?: string;
+  city?: string;
+  countryCode?: string;
+};
+
+export type DnsRecordDto = {
+  value: string;
+  annotation?: DnsRecordAnnotationDto;
+};
+
+export type DnsRecordGroupDto = {
+  /** Record type, e.g. A, NS, TXT. */
+  type: string;
+  records: DnsRecordDto[];
+};
+
 export type KnowledgebaseInfo = {
   PageType: string;
   pHash: number;
@@ -1139,7 +1172,11 @@ export type GetAssetsResponseDto = {
   updatedAt: string;
   tags: AssetTag[];
   dnsRecords?: GetAssetsResponseDtoDnsRecords;
+  /** The DNS records grouped by type in display order, each value annotated from the DNS knowledge base. Only set on the single-asset endpoint. */
+  dnsRecordGroups?: DnsRecordGroupDto[];
   ipAddresses: string[];
+  /** The IP addresses with their provider and location (annotation kind geo). Only set on the single-asset endpoint. */
+  ipAddressDetails?: DnsRecordDto[];
   httpResponses?: HttpResponseDTO;
   port?: number;
   isEnabled: boolean;
@@ -1183,8 +1220,16 @@ export type GeoIp = {
 export type GetIpAssetsDTO = {
   ip: string;
   assetCount: number;
-  /** @nullable */
+  /**
+   * Stored geolocation of the IP (ip_geolocations, resolved rows only). Fields the table does not store are empty strings (lat, lon and offset are 0); null while the IP is pending, unknown or not public.
+   * @nullable
+   */
   geoIp: GeoIp | null;
+  /**
+   * When the geolocation was last looked up. null while it has never been looked up (or there is no row yet).
+   * @nullable
+   */
+  geoUpdatedAt?: string | null;
 };
 
 export type GetManyGetIpAssetsDTODto = {
@@ -1447,11 +1492,6 @@ export type GetManyWorkflowsResponseDtoContent = { [key: string]: unknown };
  */
 export type GetManyWorkflowsResponseDtoCreatedBy = { [key: string]: unknown };
 
-/**
- * The workspace this workflow belongs to
- */
-export type GetManyWorkflowsResponseDtoWorkspace = { [key: string]: unknown };
-
 export type GetManyWorkflowsResponseDto = {
   /** The unique identifier of the workflow */
   id: string;
@@ -1467,8 +1507,6 @@ export type GetManyWorkflowsResponseDto = {
   updatedAt: string;
   /** The user who created this workflow */
   createdBy?: GetManyWorkflowsResponseDtoCreatedBy;
-  /** The workspace this workflow belongs to */
-  workspace?: GetManyWorkflowsResponseDtoWorkspace;
 };
 
 export type GetManyGetManyWorkflowsResponseDtoDto = {
@@ -1489,6 +1527,7 @@ export const ToolCategory = {
   vulnerabilities: 'vulnerabilities',
   screenshot: 'screenshot',
   url_discovery: 'url_discovery',
+  browser: 'browser',
 } as const;
 
 export type DataKind = (typeof DataKind)[keyof typeof DataKind];
@@ -1640,6 +1679,7 @@ export const JobListItemDtoCategory = {
   vulnerabilities: 'vulnerabilities',
   screenshot: 'screenshot',
   url_discovery: 'url_discovery',
+  browser: 'browser',
 } as const;
 
 export type JobListItemDtoConfig = { [key: string]: unknown };
@@ -1696,6 +1736,7 @@ export const JobTimelineItemToolCategory = {
   vulnerabilities: 'vulnerabilities',
   screenshot: 'screenshot',
   url_discovery: 'url_discovery',
+  browser: 'browser',
 } as const;
 
 export type JobTimelineItem = {
@@ -1745,6 +1786,7 @@ export const GetNextJobResponseDtoCategory = {
   vulnerabilities: 'vulnerabilities',
   screenshot: 'screenshot',
   url_discovery: 'url_discovery',
+  browser: 'browser',
 } as const;
 
 export type GetNextJobResponseDtoStatus =
@@ -1881,6 +1923,8 @@ export type ToolCategorySpec = {
   produces: DataKind[];
 };
 
+export type ToolCommand = { [key: string]: unknown };
+
 export type ToolType = (typeof ToolType)[keyof typeof ToolType];
 
 export const ToolType = {
@@ -1897,7 +1941,7 @@ export type Tool = {
   updatedAt: string;
   name: string;
   description: string;
-  command: string;
+  command: ToolCommand;
   categories: ToolCategorySpec[];
   version: string;
   /** @nullable */
@@ -1911,6 +1955,8 @@ export type Tool = {
   hasConfigProfile?: ToolHasConfigProfile;
   isReady?: boolean;
   agentTool?: boolean;
+  displayName?: string;
+  preinstalled?: boolean;
 };
 
 export type User = {
@@ -1934,6 +1980,18 @@ export const VulnerabilitySourceKindProperty = {
   tool: 'tool',
   ai_agent: 'ai_agent',
   user: 'user',
+  external_agent: 'external_agent',
+} as const;
+
+export type VulnerabilitySourceChannelProperty =
+  (typeof VulnerabilitySourceChannelProperty)[keyof typeof VulnerabilitySourceChannelProperty];
+
+export const VulnerabilitySourceChannelProperty = {
+  scanner: 'scanner',
+  agent: 'agent',
+  console: 'console',
+  api: 'api',
+  mcp: 'mcp',
 } as const;
 
 /**
@@ -1947,6 +2005,13 @@ export type VulnerabilitySource = {
   updatedAt: string;
   vulnerabilityId: string;
   kind: VulnerabilitySourceKindProperty;
+  channel: VulnerabilitySourceChannelProperty;
+  /** @nullable */
+  apiKeyId?: string | null;
+  /** @nullable */
+  clientName?: string | null;
+  /** @nullable */
+  externalRef?: string | null;
   /** @nullable */
   toolId?: string | null;
   tool?: Tool;
@@ -2334,6 +2399,39 @@ export type JobHistoryWorkflowResponseDto = {
   steps: WorkflowStepStatusDto[];
 };
 
+export type RunJobToolDto = {
+  id: string;
+  name: string;
+  logoUrl?: string;
+};
+
+export type RunJobRowDto = {
+  id: string;
+  status: JobStatus;
+  category: ToolCategory;
+  createdAt: string;
+  updatedAt: string;
+  pickJobAt?: string;
+  completedAt?: string;
+  assetServiceId?: string;
+  tool?: RunJobToolDto;
+  /** Value of the job asset */
+  assetValue?: string;
+  /** Value of the job asset service */
+  serviceValue?: string;
+  /** How many error logs the job has */
+  errorCount: number;
+};
+
+export type RunJobPageDto = {
+  data: RunJobRowDto[];
+  /**
+   * Cursor of the next page, null on the last page
+   * @nullable
+   */
+  nextCursor: string | null;
+};
+
 export type RetryRunResponseDto = {
   jobHistoryId: string;
   message: string;
@@ -2482,6 +2580,9 @@ export type WorkerInstance = {
   /** @nullable */
   runMode?: WorkerInstanceRunMode;
   upstreamProxyCapable?: boolean;
+  structuredConnectorData?: boolean;
+  singleDataFromFindings?: boolean;
+  obscuraBrowser?: boolean;
   isOnline?: boolean;
 };
 
@@ -2866,6 +2967,40 @@ export type CreateWorkspaceProxyDto = {
   headers?: ProxyHeaderDto[];
 };
 
+export type ImportWorkspaceProxyResultDtoStatus =
+  (typeof ImportWorkspaceProxyResultDtoStatus)[keyof typeof ImportWorkspaceProxyResultDtoStatus];
+
+export const ImportWorkspaceProxyResultDtoStatus = {
+  created: 'created',
+  failed: 'failed',
+} as const;
+
+export type ImportWorkspaceProxyResultDto = {
+  /** Position of the entry in the request */
+  index: number;
+  status: ImportWorkspaceProxyResultDtoStatus;
+  name?: string;
+  proxy?: WorkspaceProxyResponseDto;
+  error?: string;
+};
+
+export type ImportWorkspaceProxiesResultDto = {
+  createdCount: number;
+  failedCount: number;
+  results: ImportWorkspaceProxyResultDto[];
+};
+
+export type ImportWorkspaceProxiesDtoProxiesItem = { [key: string]: unknown };
+
+export type ImportWorkspaceProxiesDto = {
+  /**
+   * Proxies shaped like the create body. Each is created disabled and on its own
+   * @minItems 1
+   * @maxItems 50
+   */
+  proxies: ImportWorkspaceProxiesDtoProxiesItem[];
+};
+
 export type UpdateWorkspaceProxyDtoProtocol =
   (typeof UpdateWorkspaceProxyDtoProtocol)[keyof typeof UpdateWorkspaceProxyDtoProtocol];
 
@@ -2905,6 +3040,28 @@ export type UpdateWorkspaceProxyDto = {
   headers?: ProxyHeaderDto[];
 };
 
+export type SsoProviderType =
+  (typeof SsoProviderType)[keyof typeof SsoProviderType];
+
+export const SsoProviderType = {
+  entra: 'entra',
+  google: 'google',
+  okta: 'okta',
+  keycloak: 'keycloak',
+  oidc: 'oidc',
+} as const;
+
+export type PublicSsoProviderDto = {
+  providerId: string;
+  name: string;
+  type: SsoProviderType;
+  /**
+   * URL of the uploaded logo; the type's own logo is used when null
+   * @nullable
+   */
+  logoUrl: string | null;
+};
+
 /**
  * Current system version
  */
@@ -2921,6 +3078,8 @@ export type GetMetadataDto = {
   logoPath: string | null;
   /** Whether public sign-up is open, so the console shows the sign-up button */
   allowSignUp: boolean;
+  /** Enabled single sign-on providers, so the console shows a button for each */
+  ssoProviders: PublicSsoProviderDto[];
   /** Current system version */
   currentVersion: GetMetadataDtoCurrentVersion;
   /** TTL in seconds for storage presigned URLs */
@@ -3058,6 +3217,88 @@ export type ConfirmLogoRequestDto = {
   key: string;
 };
 
+/**
+ * JSON Schema (Draft 2020-12) with oneOf discriminated union by `type`
+ */
+export type SsoSchemasResponseDtoSchema = { [key: string]: unknown };
+
+export type SsoSchemasResponseDto = {
+  /** JSON Schema (Draft 2020-12) with oneOf discriminated union by `type` */
+  schema: SsoSchemasResponseDtoSchema;
+};
+
+export type SsoLogoConfirmResponseDto = {
+  /** Value for `logoPath` in the provider config */
+  path: string;
+  /** URL to preview the logo */
+  url: string;
+};
+
+export type SsoProviderResponseDto = {
+  id: string;
+  providerId: string;
+  name: string;
+  type: SsoProviderType;
+  /** @nullable */
+  tenantId: string | null;
+  /** @nullable */
+  issuerUrl: string | null;
+  clientId: string;
+  /** Whether a client secret is stored; it is never returned */
+  hasClientSecret: boolean;
+  scopes: string[];
+  enabled: boolean;
+  pkce: boolean;
+  allowSignUp: boolean;
+  allowAccountLinking: boolean;
+  roleSync: boolean;
+  roleClaim: string;
+  adminRoleValues: string[];
+  allowedRoleValues: string[];
+  /**
+   * Storage path of the uploaded logo (`system/<key>`), if any
+   * @nullable
+   */
+  logoPath: string | null;
+  /**
+   * URL of the uploaded logo, for display
+   * @nullable
+   */
+  logoUrl: string | null;
+  /**
+   * Redirect URI to register at the provider. Null when BASE_URL is not set: the console then builds it from its own address
+   * @nullable
+   */
+  callbackUrl: string | null;
+  /** Path of the callback below the public URL */
+  callbackPath: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/**
+ * The provider's settings. The fields and their rules are the JSON Schema of `type` from `GET /admin/sso-providers/schemas`, which the console renders its form from and this endpoint validates against
+ */
+export type CreateSsoProviderDtoConfig = { [key: string]: unknown };
+
+export type CreateSsoProviderDto = {
+  type: SsoProviderType;
+  /** The provider's settings. The fields and their rules are the JSON Schema of `type` from `GET /admin/sso-providers/schemas`, which the console renders its form from and this endpoint validates against */
+  config: CreateSsoProviderDtoConfig;
+};
+
+/**
+ * The provider's settings. The fields and their rules are the JSON Schema of `type` from `GET /admin/sso-providers/schemas`, which the console renders its form from and this endpoint validates against. Only the fields to change are needed; `providerId` cannot change, and an empty `clientSecret` keeps the stored one
+ */
+export type UpdateSsoProviderDtoConfig = { [key: string]: unknown };
+
+export type UpdateSsoProviderDto = {
+  /** Left out keeps the current type. It cannot change once people have signed in */
+  type?: SsoProviderType;
+  /** The provider's settings. The fields and their rules are the JSON Schema of `type` from `GET /admin/sso-providers/schemas`, which the console renders its form from and this endpoint validates against. Only the fields to change are needed; `providerId` cannot change, and an empty `clientSecret` keeps the stored one */
+  config: UpdateSsoProviderDtoConfig;
+};
+
 export type SearchData = {
   assets: Asset[];
   targets: Target[];
@@ -3096,6 +3337,76 @@ export type DeleteResponseDto = {
   success: boolean;
 };
 
+export type VulnerabilityReviewStatus =
+  (typeof VulnerabilityReviewStatus)[keyof typeof VulnerabilityReviewStatus];
+
+export const VulnerabilityReviewStatus = {
+  pending_review: 'pending_review',
+  approved: 'approved',
+  rejected: 'rejected',
+} as const;
+
+export type CreateVulnerabilityResponseDtoStatus =
+  (typeof CreateVulnerabilityResponseDtoStatus)[keyof typeof CreateVulnerabilityResponseDtoStatus];
+
+export const CreateVulnerabilityResponseDtoStatus = {
+  created: 'created',
+  merged_into_existing: 'merged_into_existing',
+  updated: 'updated',
+  previously_rejected: 'previously_rejected',
+  already_recorded: 'already_recorded',
+} as const;
+
+export type CreateVulnerabilityResponseDto = {
+  status: CreateVulnerabilityResponseDtoStatus;
+  vulnerabilityId: string;
+  reviewStatus: VulnerabilityReviewStatus;
+};
+
+export type CreateVulnerabilityEvidenceDto = {
+  requests?: string[];
+  responses?: string[];
+  notes?: string;
+};
+
+export type CreateVulnerabilityDto = {
+  assetId: string;
+  /**
+   * @minLength 3
+   * @maxLength 300
+   */
+  name: string;
+  severity: Severity;
+  /** @maxLength 20000 */
+  description?: string;
+  /** @maxLength 20000 */
+  synopsis?: string;
+  /** @maxLength 20000 */
+  solution?: string;
+  /** @maxLength 2048 */
+  affectedUrl?: string;
+  /** IPv4 or IPv6 address */
+  ipAddress?: string;
+  ports?: string[];
+  cveId?: string[];
+  cweId?: string[];
+  /**
+   * @minimum 0
+   * @maximum 10
+   */
+  cvssScore?: number;
+  /** CVSS vector string */
+  cvssMetric?: string;
+  references?: string[];
+  tags?: string[];
+  evidence?: CreateVulnerabilityEvidenceDto;
+  /**
+   * Caller reference; idempotency key when combined with the API key. Must be unique per finding: a replay of the same finding returns the recorded one, the same ref on a different finding is a 409.
+   * @maxLength 255
+   */
+  externalRef?: string;
+};
+
 export type ScanDto = {
   /** IDs of the targets to scan */
   targetIds: string[];
@@ -3108,14 +3419,32 @@ export const VulnerabilitySourceKind = {
   tool: 'tool',
   ai_agent: 'ai_agent',
   user: 'user',
+  external_agent: 'external_agent',
+} as const;
+
+export type VulnerabilitySourceChannel =
+  (typeof VulnerabilitySourceChannel)[keyof typeof VulnerabilitySourceChannel];
+
+export const VulnerabilitySourceChannel = {
+  scanner: 'scanner',
+  agent: 'agent',
+  console: 'console',
+  api: 'api',
+  mcp: 'mcp',
 } as const;
 
 export type VulnerabilitySourceSummaryDto = {
   kind: VulnerabilitySourceKind;
+  channel: VulnerabilitySourceChannel;
   /** @nullable */
   toolName?: string | null;
   /** @nullable */
   agentName?: string | null;
+  /**
+   * MCP client name and version
+   * @nullable
+   */
+  clientName?: string | null;
 };
 
 export type DismissReason = (typeof DismissReason)[keyof typeof DismissReason];
@@ -3441,6 +3770,7 @@ export const VulnerabilityEventType = {
   merged: 'merged',
   verified_by_ai: 'verified_by_ai',
   issue_linked: 'issue_linked',
+  created: 'created',
 } as const;
 
 export type VulnerabilityActivityFindingDto = {
@@ -3572,6 +3902,11 @@ export type ClaimFixDto = {
   note?: string;
 };
 
+export type VulnerabilityApiKeyRefDto = {
+  id: string;
+  name: string;
+};
+
 export type VulnerabilityToolRefDto = {
   id: string;
   name: string;
@@ -3589,6 +3924,19 @@ export type VulnerabilitySourceDetailDtoEvidence = {
 export type VulnerabilitySourceDetailDto = {
   id: string;
   kind: VulnerabilitySourceKind;
+  channel: VulnerabilitySourceChannel;
+  /**
+   * Null for console, scanner and agent sources, or once the key is deleted
+   * @nullable
+   */
+  apiKey: VulnerabilityApiKeyRefDto | null;
+  /**
+   * MCP client name and version
+   * @nullable
+   */
+  clientName?: string | null;
+  /** @nullable */
+  externalRef?: string | null;
   /** @nullable */
   tool: VulnerabilityToolRefDto | null;
   /** @nullable */
@@ -3775,15 +4123,6 @@ export type VulnerabilityTimelineEventDto = {
 export type VulnerabilityTimelineResponseDto = {
   data: VulnerabilityTimelineEventDto[];
 };
-
-export type VulnerabilityReviewStatus =
-  (typeof VulnerabilityReviewStatus)[keyof typeof VulnerabilityReviewStatus];
-
-export const VulnerabilityReviewStatus = {
-  pending_review: 'pending_review',
-  approved: 'approved',
-  rejected: 'rejected',
-} as const;
 
 export type VulnerabilityDetectionStatus =
   (typeof VulnerabilityDetectionStatus)[keyof typeof VulnerabilityDetectionStatus];
@@ -4069,6 +4408,166 @@ export type TechnologyCountDto = {
 export type TopTechnologiesResponseDto = {
   /** Top 10 technologies by number of services */
   technologies: TechnologyCountDto[];
+};
+
+export type ApiKeyPresetScopesDto = {
+  /** Scopes the read preset would grant you now. */
+  read: string[];
+  /** Scopes the write preset would grant you now. */
+  write: string[];
+};
+
+/**
+ * One description for every key in scopes, in the language of the request (lang query, then x-custom-lang header, then Accept-Language), English when there is no translation.
+ */
+export type GrantableScopesDtoDescriptions = { [key: string]: string };
+
+export type GrantableScopesDto = {
+  /** Permission keys you may put on a key: the catalog limited to what you hold, without the keys an API key may never carry. */
+  scopes: string[];
+  /** One description for every key in scopes, in the language of the request (lang query, then x-custom-lang header, then Accept-Language), English when there is no translation. */
+  descriptions: GrantableScopesDtoDescriptions;
+  presets: ApiKeyPresetScopesDto;
+};
+
+/**
+ * Inferred from scopes (the preset is not stored): read = only .read scopes; all = has a .write scope and covers what the write preset gives the owner now; custom = anything else.
+ */
+export type ApiKeyPermissionType =
+  (typeof ApiKeyPermissionType)[keyof typeof ApiKeyPermissionType];
+
+export const ApiKeyPermissionType = {
+  all: 'all',
+  read: 'read',
+  custom: 'custom',
+} as const;
+
+/**
+ * expired (past its expiry, wins over everything), disabled (switched off, can be enabled again) or active.
+ */
+export type ApiKeyStatus = (typeof ApiKeyStatus)[keyof typeof ApiKeyStatus];
+
+export const ApiKeyStatus = {
+  active: 'active',
+  disabled: 'disabled',
+  expired: 'expired',
+} as const;
+
+export type ApiKeyOwnerDto = {
+  id: string;
+  name: string;
+  /** @nullable */
+  image?: string | null;
+};
+
+export type ApiKeyDto = {
+  id: string;
+  name: string;
+  /** Public part of the token, oasm_<publicId>_<secret>; safe to show to identify the key. */
+  publicId: string;
+  /** Last 3 characters of the secret, to recognise a key in a list; the secret itself is never returned again */
+  lastChars: string;
+  /** Permission keys granted when the key was issued. */
+  scopes: string[];
+  /** What the key can use right now: its scopes limited to what its owner holds at this moment. */
+  effectiveScopes: string[];
+  /** Inferred from scopes (the preset is not stored): read = only .read scopes; all = has a .write scope and covers what the write preset gives the owner now; custom = anything else. */
+  permissionType: ApiKeyPermissionType;
+  /** True when effectiveScopes is narrower than scopes (the owner lost permissions). */
+  isDegraded: boolean;
+  /** expired (past its expiry, wins over everything), disabled (switched off, can be enabled again) or active. */
+  status: ApiKeyStatus;
+  /**
+   * Null: never expires.
+   * @nullable
+   */
+  expiresAt: string | null;
+  /** @nullable */
+  lastUsedAt: string | null;
+  /**
+   * When the key was disabled; null while it is enabled.
+   * @nullable
+   */
+  disabledAt: string | null;
+  createdAt: string;
+  owner: ApiKeyOwnerDto;
+};
+
+export type CreateApiKeyResponseDto = {
+  apiKey: ApiKeyDto;
+  /** The full token, oasm_<publicId>_<secret>. Shown only in this response; it cannot be read again. */
+  token: string;
+};
+
+/**
+ * Shortcut for a scope set, expanded against your permissions now: read = every .read you hold, write = everything you hold except workspace.write. Give either preset or scopes.
+ */
+export type CreateApiKeyDtoPreset =
+  (typeof CreateApiKeyDtoPreset)[keyof typeof CreateApiKeyDtoPreset];
+
+export const CreateApiKeyDtoPreset = {
+  read: 'read',
+  write: 'write',
+} as const;
+
+export type CreateApiKeyDto = {
+  /** @maxLength 100 */
+  name: string;
+  /** Shortcut for a scope set, expanded against your permissions now: read = every .read you hold, write = everything you hold except workspace.write. Give either preset or scopes. */
+  preset?: CreateApiKeyDtoPreset;
+  /**
+   * Permission keys to grant; each must be one you hold and one a key may carry. Give either preset or scopes.
+   * @maxItems 100
+   */
+  scopes?: string[];
+  /** When the key stops working, within 365 days, as an ISO 8601 date-time with a zone (2027-01-31T10:00:00Z). Omit for a key that never expires. */
+  expiresAt?: string;
+};
+
+export type GetManyApiKeyDtoDto = {
+  data: ApiKeyDto[];
+  total: number;
+  page: number;
+  limit: number;
+  hasNextPage: boolean;
+  pageCount: number;
+};
+
+/**
+ * Replaces the scopes by a shortcut set, expanded against your permissions now: read = every .read you hold, write = everything you hold except workspace.write. Give either preset or scopes.
+ */
+export type UpdateApiKeyDtoPreset =
+  (typeof UpdateApiKeyDtoPreset)[keyof typeof UpdateApiKeyDtoPreset];
+
+export const UpdateApiKeyDtoPreset = {
+  read: 'read',
+  write: 'write',
+} as const;
+
+export type UpdateApiKeyDto = {
+  /** @maxLength 100 */
+  name?: string;
+  /** Replaces the scopes by a shortcut set, expanded against your permissions now: read = every .read you hold, write = everything you hold except workspace.write. Give either preset or scopes. */
+  preset?: UpdateApiKeyDtoPreset;
+  /**
+   * Replaces the scopes; each must be one you hold now and one a key may carry. Give either preset or scopes.
+   * @maxItems 100
+   */
+  scopes?: string[];
+};
+
+export type BulkApiKeyResultDto = {
+  /** Keys this call changed: a key already in the requested state is not counted. */
+  count: number;
+};
+
+export type BulkApiKeyIdsDto = {
+  /**
+   * IDs of the API keys; at least one, at most 100, no duplicates.
+   * @minItems 1
+   * @maxItems 100
+   */
+  ids: string[];
 };
 
 export type ToolProvider = {
@@ -6363,40 +6862,6 @@ export type DecideCommandApprovalDto = {
   feedback?: string;
 };
 
-/**
- * Decision for the proposed agent plan
- */
-export type DecidePlanApprovalDtoStatus =
-  (typeof DecidePlanApprovalDtoStatus)[keyof typeof DecidePlanApprovalDtoStatus];
-
-export const DecidePlanApprovalDtoStatus = {
-  approved: 'approved',
-  rejected: 'rejected',
-} as const;
-
-/**
- * How an approved plan runs: automatically or with approval for each tool request
- */
-export type DecidePlanApprovalDtoMode =
-  (typeof DecidePlanApprovalDtoMode)[keyof typeof DecidePlanApprovalDtoMode];
-
-export const DecidePlanApprovalDtoMode = {
-  auto: 'auto',
-  manual: 'manual',
-} as const;
-
-export type DecidePlanApprovalDto = {
-  /** Decision for the proposed agent plan */
-  status: DecidePlanApprovalDtoStatus;
-  /** How an approved plan runs: automatically or with approval for each tool request */
-  mode?: DecidePlanApprovalDtoMode;
-  /**
-   * Feedback describing how the agent should revise a rejected plan
-   * @maxLength 1000
-   */
-  feedback?: string;
-};
-
 export type AgentModeDto = {
   /** Stable identifier used to select the agent mode */
   id: string;
@@ -7702,6 +8167,246 @@ export type AgentHttpRequestDetailDto = {
   messageId: string | null;
 };
 
+export type ExplorationCandidateCountsDto = {
+  /** Waiting for a verdict */
+  open: number;
+  confirmed: number;
+  ruledOut: number;
+};
+
+export type ExplorationCountsDto = {
+  /** Facts the runs reported, without the per-run results */
+  facts: number;
+  candidates: ExplorationCandidateCountsDto;
+  findings: number;
+  hints: number;
+};
+
+export type ExplorationCoverageDto = {
+  anchoredAssets: number;
+  totalAssets: number;
+  /** 0 to 1 */
+  ratio: number;
+};
+
+export type ExplorationTaskDtoStatus =
+  (typeof ExplorationTaskDtoStatus)[keyof typeof ExplorationTaskDtoStatus];
+
+export const ExplorationTaskDtoStatus = {
+  running: 'running',
+  proven: 'proven',
+  exhausted: 'exhausted',
+  stopped: 'stopped',
+  failed: 'failed',
+} as const;
+
+export type ExplorationTaskDto = {
+  id: string;
+  status: ExplorationTaskDtoStatus;
+  /** @nullable */
+  endReason: string | null;
+  goal: string;
+  /**
+   * Assets frozen into the scope, null for the whole workspace
+   * @nullable
+   */
+  scopeSize: number | null;
+  graphVersion: number;
+  counts: ExplorationCountsDto;
+  coverage: ExplorationCoverageDto;
+};
+
+export type OperatorQuestionDtoKind =
+  (typeof OperatorQuestionDtoKind)[keyof typeof OperatorQuestionDtoKind];
+
+export const OperatorQuestionDtoKind = {
+  otp: 'otp',
+  captcha: 'captcha',
+  decision: 'decision',
+  credential: 'credential',
+} as const;
+
+export type OperatorQuestionDto = {
+  id: string;
+  conversationId: string;
+  kind: OperatorQuestionDtoKind;
+  question: string;
+  options?: string[];
+  /** The answer is a secret: ask for it in a password field */
+  sensitive: boolean;
+  taskId?: string;
+  agentName?: string;
+  createdAt: string;
+  expiresAt: string;
+};
+
+export type ExplorationSnapshotDto = {
+  /**
+   * The latest exploration of the conversation, if any
+   * @nullable
+   */
+  task: ExplorationTaskDto | null;
+  /** Questions waiting for an answer from you */
+  pendingQuestions: OperatorQuestionDto[];
+};
+
+export type ExplorationGraphNodeDtoKind =
+  (typeof ExplorationGraphNodeDtoKind)[keyof typeof ExplorationGraphNodeDtoKind];
+
+export const ExplorationGraphNodeDtoKind = {
+  goal: 'goal',
+  fact: 'fact',
+  candidate: 'candidate',
+  finding: 'finding',
+  hint: 'hint',
+} as const;
+
+/**
+ * Only a candidate has a status
+ * @nullable
+ */
+export type ExplorationGraphNodeDtoStatus =
+  | (typeof ExplorationGraphNodeDtoStatus)[keyof typeof ExplorationGraphNodeDtoStatus]
+  | null;
+
+export const ExplorationGraphNodeDtoStatus = {
+  open: 'open',
+  confirmed: 'confirmed',
+  ruled_out: 'ruled_out',
+} as const;
+
+export type ExplorationGraphNodeDtoActor =
+  (typeof ExplorationGraphNodeDtoActor)[keyof typeof ExplorationGraphNodeDtoActor];
+
+export const ExplorationGraphNodeDtoActor = {
+  worker: 'worker',
+  operator: 'operator',
+  system: 'system',
+} as const;
+
+export type ExplorationGraphNodeDto = {
+  id: string;
+  kind: ExplorationGraphNodeDtoKind;
+  title: string;
+  summary: string;
+  /**
+   * Only a candidate has a status
+   * @nullable
+   */
+  status: ExplorationGraphNodeDtoStatus;
+  actor: ExplorationGraphNodeDtoActor;
+  /**
+   * The subagent run that wrote the node, none for the goal and operator hints
+   * @nullable
+   */
+  subagentId: string | null;
+  /** @nullable */
+  vulnerabilityId: string | null;
+  createdAt?: string;
+};
+
+export type ExplorationGraphEdgeDtoKind =
+  (typeof ExplorationGraphEdgeDtoKind)[keyof typeof ExplorationGraphEdgeDtoKind];
+
+export const ExplorationGraphEdgeDtoKind = {
+  yields: 'yields',
+  derived_from: 'derived_from',
+  proves: 'proves',
+  verifies: 'verifies',
+} as const;
+
+export type ExplorationGraphEdgeDto = {
+  fromId: string;
+  toId: string;
+  kind: ExplorationGraphEdgeDtoKind;
+};
+
+export type ExplorationGraphPageDto = {
+  nodes: ExplorationGraphNodeDto[];
+  /** Edges touching the nodes of this page */
+  edges: ExplorationGraphEdgeDto[];
+  total: number;
+  page: number;
+  limit: number;
+  hasNextPage: boolean;
+};
+
+export type ExplorationCoverageCellDtoStatus =
+  (typeof ExplorationCoverageCellDtoStatus)[keyof typeof ExplorationCoverageCellDtoStatus];
+
+export const ExplorationCoverageCellDtoStatus = {
+  not_run: 'not_run',
+  running: 'running',
+  done: 'done',
+  partial: 'partial',
+  blocked: 'blocked',
+} as const;
+
+export type ExplorationCoverageCellDto = {
+  /** Specialist (subagent) name */
+  specialist: string;
+  status: ExplorationCoverageCellDtoStatus;
+  facts: number;
+  candidates: number;
+  findings: number;
+};
+
+export type ExplorationCoverageRowDto = {
+  assetId: string;
+  assetName: string;
+  /** One cell per specialist, in the order of `specialists` */
+  cells: ExplorationCoverageCellDto[];
+};
+
+export type ExplorationCoverageMatrixDto = {
+  /** The specialists that ran in this exploration: the columns */
+  specialists: string[];
+  /** One row per asset of this page */
+  rows: ExplorationCoverageRowDto[];
+  page: number;
+  /** Assets in the matrix over all pages */
+  total: number;
+};
+
+export type StartedExplorationDto = {
+  taskId: string;
+  /**
+   * Assets frozen into the scope, null for the whole workspace
+   * @nullable
+   */
+  scopeSize: number | null;
+};
+
+export type StartExplorationDto = {
+  /**
+   * What the exploration must establish. Defaults to the conversation's goal.
+   * @minLength 5
+   * @maxLength 500
+   */
+  goal?: string;
+  /**
+   * Freeze the scope to these assets. Without it the whole workspace is in scope.
+   * @maxItems 500
+   */
+  assetIds?: string[];
+};
+
+export type AddExplorationHintDto = {
+  /**
+   * Steering for the planner: something to look at, or to leave alone.
+   * @maxLength 2000
+   */
+  text: string;
+};
+
+export type AnswerOperatorQuestionDto = {
+  /**
+   * The answer. A code or credential goes to the waiting run and is never stored.
+   * @maxLength 2000
+   */
+  answer: string;
+};
+
 export type SchemaFieldDto = {
   name: string;
   type: string;
@@ -8441,15 +9146,15 @@ export type AssetsControllerGetAssetsInWorkspaceParams = {
   tlsHosts?: string[];
   urls?: string[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service). Ops: eq, neq, contains, notContains, in, notIn, inSubnet.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, country (ISO 3166-1 alpha-2 code of a DNS IP; ops eq, neq, in, notIn), tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service), created (ops gt, gte, lt, lte with an ISO-8601 date or datetime such as 2026-01-31 or 2026-01-31T23:59:59.999Z: the creation time of the row each list is about, an exact instant). Ops: eq, neq, contains, notContains, in, notIn, inSubnet, exists, missing (no value; only for ip, country, tech, url, tlsHost, tag, project: the asset has / has no value).
    */
   filter?: string;
   /**
-   * Filter assets created on or after this date (YYYY-MM-DD)
+   * Filter assets created on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter assets created on or before this date (YYYY-MM-DD)
+   * Filter assets created on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
   /**
@@ -8474,15 +9179,15 @@ export type AssetsControllerGetIpAssetsParams = {
   tlsHosts?: string[];
   urls?: string[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service). Ops: eq, neq, contains, notContains, in, notIn, inSubnet.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, country (ISO 3166-1 alpha-2 code of a DNS IP; ops eq, neq, in, notIn), tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service), created (ops gt, gte, lt, lte with an ISO-8601 date or datetime such as 2026-01-31 or 2026-01-31T23:59:59.999Z: the creation time of the row each list is about, an exact instant). Ops: eq, neq, contains, notContains, in, notIn, inSubnet, exists, missing (no value; only for ip, country, tech, url, tlsHost, tag, project: the asset has / has no value).
    */
   filter?: string;
   /**
-   * Filter assets created on or after this date (YYYY-MM-DD)
+   * Filter assets created on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter assets created on or before this date (YYYY-MM-DD)
+   * Filter assets created on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
   /**
@@ -8507,15 +9212,15 @@ export type AssetsControllerGetHostAssetsParams = {
   tlsHosts?: string[];
   urls?: string[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service). Ops: eq, neq, contains, notContains, in, notIn, inSubnet.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, country (ISO 3166-1 alpha-2 code of a DNS IP; ops eq, neq, in, notIn), tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service), created (ops gt, gte, lt, lte with an ISO-8601 date or datetime such as 2026-01-31 or 2026-01-31T23:59:59.999Z: the creation time of the row each list is about, an exact instant). Ops: eq, neq, contains, notContains, in, notIn, inSubnet, exists, missing (no value; only for ip, country, tech, url, tlsHost, tag, project: the asset has / has no value).
    */
   filter?: string;
   /**
-   * Filter assets created on or after this date (YYYY-MM-DD)
+   * Filter assets created on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter assets created on or before this date (YYYY-MM-DD)
+   * Filter assets created on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
   /**
@@ -8540,15 +9245,15 @@ export type AssetsControllerGetPortAssetsParams = {
   tlsHosts?: string[];
   urls?: string[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service). Ops: eq, neq, contains, notContains, in, notIn, inSubnet.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, country (ISO 3166-1 alpha-2 code of a DNS IP; ops eq, neq, in, notIn), tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service), created (ops gt, gte, lt, lte with an ISO-8601 date or datetime such as 2026-01-31 or 2026-01-31T23:59:59.999Z: the creation time of the row each list is about, an exact instant). Ops: eq, neq, contains, notContains, in, notIn, inSubnet, exists, missing (no value; only for ip, country, tech, url, tlsHost, tag, project: the asset has / has no value).
    */
   filter?: string;
   /**
-   * Filter assets created on or after this date (YYYY-MM-DD)
+   * Filter assets created on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter assets created on or before this date (YYYY-MM-DD)
+   * Filter assets created on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
   /**
@@ -8573,15 +9278,15 @@ export type AssetsControllerGetUrlAssetsParams = {
   tlsHosts?: string[];
   urls?: string[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service). Ops: eq, neq, contains, notContains, in, notIn, inSubnet.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, country (ISO 3166-1 alpha-2 code of a DNS IP; ops eq, neq, in, notIn), tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service), created (ops gt, gte, lt, lte with an ISO-8601 date or datetime such as 2026-01-31 or 2026-01-31T23:59:59.999Z: the creation time of the row each list is about, an exact instant). Ops: eq, neq, contains, notContains, in, notIn, inSubnet, exists, missing (no value; only for ip, country, tech, url, tlsHost, tag, project: the asset has / has no value).
    */
   filter?: string;
   /**
-   * Filter assets created on or after this date (YYYY-MM-DD)
+   * Filter assets created on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter assets created on or before this date (YYYY-MM-DD)
+   * Filter assets created on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
   /**
@@ -8606,15 +9311,15 @@ export type AssetsControllerGetTechnologyAssetsParams = {
   tlsHosts?: string[];
   urls?: string[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service). Ops: eq, neq, contains, notContains, in, notIn, inSubnet.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, country (ISO 3166-1 alpha-2 code of a DNS IP; ops eq, neq, in, notIn), tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service), created (ops gt, gte, lt, lte with an ISO-8601 date or datetime such as 2026-01-31 or 2026-01-31T23:59:59.999Z: the creation time of the row each list is about, an exact instant). Ops: eq, neq, contains, notContains, in, notIn, inSubnet, exists, missing (no value; only for ip, country, tech, url, tlsHost, tag, project: the asset has / has no value).
    */
   filter?: string;
   /**
-   * Filter assets created on or after this date (YYYY-MM-DD)
+   * Filter assets created on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter assets created on or before this date (YYYY-MM-DD)
+   * Filter assets created on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
   /**
@@ -8639,15 +9344,15 @@ export type AssetsControllerGetStatusCodeAssetsParams = {
   tlsHosts?: string[];
   urls?: string[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service). Ops: eq, neq, contains, notContains, in, notIn, inSubnet.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, country (ISO 3166-1 alpha-2 code of a DNS IP; ops eq, neq, in, notIn), tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service), created (ops gt, gte, lt, lte with an ISO-8601 date or datetime such as 2026-01-31 or 2026-01-31T23:59:59.999Z: the creation time of the row each list is about, an exact instant). Ops: eq, neq, contains, notContains, in, notIn, inSubnet, exists, missing (no value; only for ip, country, tech, url, tlsHost, tag, project: the asset has / has no value).
    */
   filter?: string;
   /**
-   * Filter assets created on or after this date (YYYY-MM-DD)
+   * Filter assets created on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter assets created on or before this date (YYYY-MM-DD)
+   * Filter assets created on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
   /**
@@ -8669,11 +9374,11 @@ export type AssetsControllerGetTlsAssetsParams = {
    */
   filter?: string;
   /**
-   * Filter TLS certs with not_after on or after this date (YYYY-MM-DD)
+   * Filter TLS certs with not_after on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter TLS certs with not_after on or before this date (YYYY-MM-DD)
+   * Filter TLS certs with not_after on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
 };
@@ -8694,15 +9399,15 @@ export type AssetsControllerGetTagAssetsParams = {
   tlsHosts?: string[];
   urls?: string[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service). Ops: eq, neq, contains, notContains, in, notIn, inSubnet.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"host","op":"contains","value":"api"},{"logic":"or","conditions":[{"field":"port","op":"in","value":["80","443"]},{"field":"ip","op":"inSubnet","value":["10.0.0.0/8"]}]}]}. Fields: host, port, ip, country (ISO 3166-1 alpha-2 code of a DNS IP; ops eq, neq, in, notIn), tech, url, statusCode, tlsHost, tag, project, isNew, hasServices (eq true|false: the host has at least one service), created (ops gt, gte, lt, lte with an ISO-8601 date or datetime such as 2026-01-31 or 2026-01-31T23:59:59.999Z: the creation time of the row each list is about, an exact instant). Ops: eq, neq, contains, notContains, in, notIn, inSubnet, exists, missing (no value; only for ip, country, tech, url, tlsHost, tag, project: the asset has / has no value).
    */
   filter?: string;
   /**
-   * Filter assets created on or after this date (YYYY-MM-DD)
+   * Filter assets created on or after this date (YYYY-MM-DD; a date-time is accepted too)
    */
   startDate?: string;
   /**
-   * Filter assets created on or before this date (YYYY-MM-DD)
+   * Filter assets created on or before this date, the whole day included (YYYY-MM-DD; a date-time is the instant it names)
    */
   endDate?: string;
   /**
@@ -8804,6 +9509,23 @@ export const JobsRegistryControllerGetManyJobHistoriesJobRunType = {
   all: 'all',
 } as const;
 
+export type JobsRegistryControllerGetRunJobsParams = {
+  /**
+   * Opaque keyset cursor; page forward with the nextCursor of the previous response
+   */
+  cursor?: string;
+  /**
+   * Page size
+   * @minimum 1
+   * @maximum 100
+   */
+  limit?: number;
+  /**
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"status","op":"in","value":["failed","cancelled"]},{"field":"host","op":"contains","value":"example"}]}. Fields: status (pending|in_progress|completed|failed|cancelled|skipped), tool (tool slug), host (asset value), service (service value), category (subdomains|http_probe|ports_scanner|vulnerabilities|screenshot|url_discovery), error (eq true|false: the job has at least one error log), updated (last update). Ops: eq, neq, in, notIn (status, tool, host, service, category), contains, notContains (host, service), exists, missing (tool), eq (error), gt, gte, lt, lte (updated, ISO-8601 date or datetime).
+   */
+  filter?: string;
+};
+
 export type ToolsControllerGetManyToolsParams = {
   search?: string;
   page?: number;
@@ -8838,6 +9560,7 @@ export const ToolsControllerGetManyToolsCategory = {
   vulnerabilities: 'vulnerabilities',
   screenshot: 'screenshot',
   url_discovery: 'url_discovery',
+  browser: 'browser',
 } as const;
 
 export type ToolsControllerGetInstalledToolsParams = {
@@ -8854,6 +9577,7 @@ export const ToolsControllerGetInstalledToolsCategory = {
   vulnerabilities: 'vulnerabilities',
   screenshot: 'screenshot',
   url_discovery: 'url_discovery',
+  browser: 'browser',
 } as const;
 
 export type WorkersControllerGetWorkersParams = {
@@ -8934,39 +9658,39 @@ export type VulnerabilitiesControllerGetVulnerabilitiesParams = {
   targetIds?: string[];
   q?: string;
   /**
-   * open (default): approved, detected (new/active/resurfaced) and not dismissed. new/active/resurfaced: open findings in that state. fixed: closed by a covering scan. dismissed: an unexpired dismissal. pending_review/rejected: AI proposals. all: every approved finding.
+   * @deprecated Use the filter field "status". open (default): approved, detected (new/active/resurfaced) and not dismissed. new/active/resurfaced: open findings in that state. fixed: closed by a covering scan. dismissed: an unexpired dismissal. pending_review/rejected: AI proposals. all: every approved finding. Ignored (as if "all") when the filter has a "status" condition.
    */
   status?: VulnerabilityStatus;
   /**
-   * Filter by severity levels: info, low, medium, high, critical
+   * @deprecated Use the filter field "severity". Filter by severity levels: info, low, medium, high, critical
    */
   severity?: VulnerabilitiesControllerGetVulnerabilitiesSeverityItem[];
   /**
-   * Filter by first detection date from (ISO 8601 format, e.g., 2026-01-01)
+   * @deprecated Use the filter field "created" with op gte. Filter by first detection date from (ISO 8601 format, e.g., 2026-01-01)
    */
   createdFrom?: string;
   /**
-   * Filter by first detection date to (ISO 8601 format, e.g., 2026-01-31)
+   * @deprecated Use the filter field "created" with op lte. Filter by first detection date to, end of that day included (ISO 8601 format, e.g., 2026-01-31)
    */
   createdTo?: string;
   /**
-   * Filter by vulnerability tags
+   * @deprecated Use the filter field "tag". Filter by vulnerability tags
    */
   tags?: string[];
   /**
-   * Filter vulnerabilities by target ID
+   * @deprecated Use the filter field "target". Filter vulnerabilities by target ID
    */
   targetId?: string;
   /**
-   * Only open findings whose SLA deadline (dueAt) has passed
+   * @deprecated Use the filter field "overdue". Only open findings whose SLA deadline (dueAt) has passed
    */
   overdue?: boolean;
   /**
-   * Filter by how the finding was discovered
+   * @deprecated Use the filter field "discoveredBy". Filter by how the finding was discovered
    */
   discoveredBy?: VulnerabilityDiscoveredBy[];
   /**
-   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"severity","op":"in","value":["high","critical"]},{"logic":"or","conditions":[{"field":"cve","op":"contains","value":"2024"},{"field":"cvssScore","op":"gte","value":"7"}]}]}. Fields: name, severity, tag, host, ip, port, cve, cwe, target, tool, affectedUrl, cvssScore, epssScore. Ops: eq, neq, contains, notContains, in, notIn, gt, gte, lt, lte.
+   * JSON filter tree, e.g. {"logic":"and","items":[{"field":"severity","op":"in","value":["high","critical"]},{"logic":"or","conditions":[{"field":"cve","op":"contains","value":"2024"},{"field":"cvssScore","op":"gte","value":"7"}]}]}. Fields: name, severity, tag, host, ip, port, cve, cwe, target, tool, affectedUrl, cvssScore, epssScore, status (open|new|active|resurfaced|fixed|dismissed|pending_review|rejected), discoveredBy (tool|ai|ai_tool|manual), overdue (true|false), created (first detection date). Ops: eq, neq, contains, notContains, in, notIn, gt, gte, lt, lte (created takes ISO-8601 dates or datetimes), exists, missing (no value; tag, cve, cwe, port, ip, affectedUrl, tool). A "status" condition replaces the legacy status param.
    */
   filter?: string;
   /**
@@ -9020,6 +9744,24 @@ export type VulnerabilitiesControllerGetActivityParams = {
    * Only these event types; all when left out
    */
   types?: VulnerabilityEventType[];
+};
+
+export type ApiKeysControllerListWorkspaceParams = {
+  page?: number;
+  limit?: number;
+  /**
+   * Only the keys of this workspace member (a member id, not a user id).
+   */
+  memberId?: string;
+  /**
+   * Case-insensitive text found in the key name or its public id. Leading and trailing spaces are ignored; an empty value means no filter.
+   * @maxLength 100
+   */
+  search?: string;
+  /**
+   * Only keys in this state at the time of the request: active (not disabled, not expired), disabled (switched off, not expired) or expired (past its expiry, whether or not disabled).
+   */
+  status?: ApiKeyStatus;
 };
 
 export type ProvidersControllerGetManyProvidersParams = {
@@ -9285,6 +10027,13 @@ export type AgentsControllerGetMessagesParams = {
   sortOrder?: string;
 };
 
+export type AgentsControllerResumeStreamParams = {
+  /**
+   * Stream id of the last event the client received (the SSE `id:` of a chunk). Only what came after it is sent. Without it the `Last-Event-ID` header is used, and without either the run is replayed from its start.
+   */
+  starting_after?: string;
+};
+
 export type AgentsControllerListCommandApprovalsParams = {
   search?: string;
   page?: number;
@@ -9415,6 +10164,31 @@ export const AgentHttpRequestsControllerGetHttpRequestsOutcome = {
   upstream_error: 'upstream_error',
   cancelled: 'cancelled',
 } as const;
+
+export type AgentExplorationControllerGetExplorationGraphParams = {
+  /**
+   * @minimum 1
+   */
+  page?: number;
+  /**
+   * @minimum 1
+   * @maximum 200
+   */
+  limit?: number;
+};
+
+export type AgentExplorationControllerGetExplorationCoverageParams = {
+  /**
+   * @minimum 1
+   */
+  page?: number;
+  /**
+   * Assets (rows) per page
+   * @minimum 1
+   * @maximum 100
+   */
+  limit?: number;
+};
 
 export type ReportsControllerGetManyParams = {
   search?: string;
@@ -15038,163 +15812,6 @@ export function useWorkspacesControllerGetWorkspaces<
 }
 
 /**
- * Retrieves the authentication API key for secure access to the specified workspace, enabling programmatic interactions with workspace resources.
- * @summary Get workspace API key
- */
-export const workspacesControllerGetWorkspaceApiKey = (
-  options?: SecondParameter<typeof orvalClient>,
-  signal?: AbortSignal,
-) => {
-  return orvalClient<GetApiKeyResponseDto>(
-    { url: `/api/workspaces/api-key`, method: 'GET', signal },
-    options,
-  );
-};
-
-export const getWorkspacesControllerGetWorkspaceApiKeyQueryKey = () => {
-  return [`/api/workspaces/api-key`] as const;
-};
-
-export const getWorkspacesControllerGetWorkspaceApiKeyQueryOptions = <
-  TData = Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-  TError = unknown,
->(options?: {
-  query?: Partial<
-    UseQueryOptions<
-      Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-      TError,
-      TData
-    >
-  >;
-  request?: SecondParameter<typeof orvalClient>;
-}) => {
-  const { query: queryOptions, request: requestOptions } = options ?? {};
-
-  const queryKey =
-    queryOptions?.queryKey ??
-    getWorkspacesControllerGetWorkspaceApiKeyQueryKey();
-
-  const queryFn: QueryFunction<
-    Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>
-  > = ({ signal }) =>
-    workspacesControllerGetWorkspaceApiKey(requestOptions, signal);
-
-  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
-    Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-    TError,
-    TData
-  > & { queryKey: DataTag<QueryKey, TData, TError> };
-};
-
-export type WorkspacesControllerGetWorkspaceApiKeyQueryResult = NonNullable<
-  Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>
->;
-export type WorkspacesControllerGetWorkspaceApiKeyQueryError = unknown;
-
-export function useWorkspacesControllerGetWorkspaceApiKey<
-  TData = Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-  TError = unknown,
->(
-  options: {
-    query: Partial<
-      UseQueryOptions<
-        Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-        TError,
-        TData
-      >
-    > &
-      Pick<
-        DefinedInitialDataOptions<
-          Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-          TError,
-          Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>
-        >,
-        'initialData'
-      >;
-    request?: SecondParameter<typeof orvalClient>;
-  },
-  queryClient?: QueryClient,
-): DefinedUseQueryResult<TData, TError> & {
-  queryKey: DataTag<QueryKey, TData, TError>;
-};
-export function useWorkspacesControllerGetWorkspaceApiKey<
-  TData = Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-  TError = unknown,
->(
-  options?: {
-    query?: Partial<
-      UseQueryOptions<
-        Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-        TError,
-        TData
-      >
-    > &
-      Pick<
-        UndefinedInitialDataOptions<
-          Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-          TError,
-          Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>
-        >,
-        'initialData'
-      >;
-    request?: SecondParameter<typeof orvalClient>;
-  },
-  queryClient?: QueryClient,
-): UseQueryResult<TData, TError> & {
-  queryKey: DataTag<QueryKey, TData, TError>;
-};
-export function useWorkspacesControllerGetWorkspaceApiKey<
-  TData = Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-  TError = unknown,
->(
-  options?: {
-    query?: Partial<
-      UseQueryOptions<
-        Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-        TError,
-        TData
-      >
-    >;
-    request?: SecondParameter<typeof orvalClient>;
-  },
-  queryClient?: QueryClient,
-): UseQueryResult<TData, TError> & {
-  queryKey: DataTag<QueryKey, TData, TError>;
-};
-/**
- * @summary Get workspace API key
- */
-
-export function useWorkspacesControllerGetWorkspaceApiKey<
-  TData = Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-  TError = unknown,
->(
-  options?: {
-    query?: Partial<
-      UseQueryOptions<
-        Awaited<ReturnType<typeof workspacesControllerGetWorkspaceApiKey>>,
-        TError,
-        TData
-      >
-    >;
-    request?: SecondParameter<typeof orvalClient>;
-  },
-  queryClient?: QueryClient,
-): UseQueryResult<TData, TError> & {
-  queryKey: DataTag<QueryKey, TData, TError>;
-} {
-  const queryOptions =
-    getWorkspacesControllerGetWorkspaceApiKeyQueryOptions(options);
-
-  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
-    TData,
-    TError
-  > & { queryKey: DataTag<QueryKey, TData, TError> };
-
-  return withQueryKey(query, queryOptions.queryKey);
-}
-
-/**
  * Retrieves the configuration settings for a specified workspace, including asset discovery and auto-enablement settings.
  * @summary Get workspace configs
  */
@@ -17867,94 +18484,6 @@ export const useWorkspacesControllerDeleteWorkspace = <
 > => {
   return useMutation(
     getWorkspacesControllerDeleteWorkspaceMutationOptions(options),
-    queryClient,
-  );
-};
-
-/**
- * Generates a new API key for the specified workspace, invalidating the previous key to enhance security and maintain authorized access.
- * @summary Rotate API key
- */
-export const workspacesControllerRotateApiKey = (
-  id: string,
-  options?: SecondParameter<typeof orvalClient>,
-  signal?: AbortSignal,
-) => {
-  return orvalClient<GetApiKeyResponseDto>(
-    { url: `/api/workspaces/${id}/api-key/rotate`, method: 'POST', signal },
-    options,
-  );
-};
-
-export const getWorkspacesControllerRotateApiKeyMutationOptions = <
-  TError = unknown,
-  TContext = unknown,
->(options?: {
-  mutation?: UseMutationOptions<
-    Awaited<ReturnType<typeof workspacesControllerRotateApiKey>>,
-    TError,
-    { id: string },
-    TContext
-  >;
-  request?: SecondParameter<typeof orvalClient>;
-}): UseMutationOptions<
-  Awaited<ReturnType<typeof workspacesControllerRotateApiKey>>,
-  TError,
-  { id: string },
-  TContext
-> => {
-  const mutationKey = ['workspacesControllerRotateApiKey'];
-  const { mutation: mutationOptions, request: requestOptions } = options
-    ? options.mutation &&
-      'mutationKey' in options.mutation &&
-      options.mutation.mutationKey
-      ? options
-      : { ...options, mutation: { ...options.mutation, mutationKey } }
-    : { mutation: { mutationKey }, request: undefined };
-
-  const mutationFn: MutationFunction<
-    Awaited<ReturnType<typeof workspacesControllerRotateApiKey>>,
-    { id: string }
-  > = (props) => {
-    const { id } = props ?? {};
-
-    return workspacesControllerRotateApiKey(id, requestOptions);
-  };
-
-  return { mutationFn, ...mutationOptions };
-};
-
-export type WorkspacesControllerRotateApiKeyMutationResult = NonNullable<
-  Awaited<ReturnType<typeof workspacesControllerRotateApiKey>>
->;
-
-export type WorkspacesControllerRotateApiKeyMutationError = unknown;
-
-/**
- * @summary Rotate API key
- */
-export const useWorkspacesControllerRotateApiKey = <
-  TError = unknown,
-  TContext = unknown,
->(
-  options?: {
-    mutation?: UseMutationOptions<
-      Awaited<ReturnType<typeof workspacesControllerRotateApiKey>>,
-      TError,
-      { id: string },
-      TContext
-    >;
-    request?: SecondParameter<typeof orvalClient>;
-  },
-  queryClient?: QueryClient,
-): UseMutationResult<
-  Awaited<ReturnType<typeof workspacesControllerRotateApiKey>>,
-  TError,
-  { id: string },
-  TContext
-> => {
-  return useMutation(
-    getWorkspacesControllerRotateApiKeyMutationOptions(options),
     queryClient,
   );
 };
@@ -28646,6 +29175,383 @@ export function useJobsRegistryControllerGetJobHistoryWorkflow<
 }
 
 /**
+ * Retrieves one keyset page of the jobs of a run, newest first, as slim rows (no command, config or error-log bodies). Page forward with nextCursor; there is no total. The filter is a JSON tree over status, tool, host, service, category, error and updated.
+ * @summary Get Run Jobs
+ */
+export const jobsRegistryControllerGetRunJobs = (
+  id: string,
+  params?: JobsRegistryControllerGetRunJobsParams,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<RunJobPageDto>(
+    {
+      url: `/api/jobs-registry/histories/${id}/jobs`,
+      method: 'GET',
+      params,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getJobsRegistryControllerGetRunJobsQueryKey = (
+  id: string,
+  params?: JobsRegistryControllerGetRunJobsParams,
+) => {
+  return [
+    `/api/jobs-registry/histories/${id}/jobs`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getJobsRegistryControllerGetRunJobsQueryOptions = <
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+  TError = unknown,
+>(
+  id: string,
+  params?: JobsRegistryControllerGetRunJobsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getJobsRegistryControllerGetRunJobsQueryKey(id, params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>
+  > = ({ signal }) =>
+    jobsRegistryControllerGetRunJobs(id, params, requestOptions, signal);
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: id !== null && id !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type JobsRegistryControllerGetRunJobsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>
+>;
+export type JobsRegistryControllerGetRunJobsQueryError = unknown;
+
+export function useJobsRegistryControllerGetRunJobs<
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+  TError = unknown,
+>(
+  id: string,
+  params: undefined | JobsRegistryControllerGetRunJobsParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+          TError,
+          Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useJobsRegistryControllerGetRunJobs<
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+  TError = unknown,
+>(
+  id: string,
+  params?: JobsRegistryControllerGetRunJobsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+          TError,
+          Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useJobsRegistryControllerGetRunJobs<
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+  TError = unknown,
+>(
+  id: string,
+  params?: JobsRegistryControllerGetRunJobsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get Run Jobs
+ */
+
+export function useJobsRegistryControllerGetRunJobs<
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+  TError = unknown,
+>(
+  id: string,
+  params?: JobsRegistryControllerGetRunJobsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJobs>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getJobsRegistryControllerGetRunJobsQueryOptions(
+    id,
+    params,
+    options,
+  );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Retrieves one job of a run with its error logs, asset service and the masked config.
+ * @summary Get Run Job
+ */
+export const jobsRegistryControllerGetRunJob = (
+  id: string,
+  jobId: string,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<JobListItemDto>(
+    {
+      url: `/api/jobs-registry/histories/${id}/jobs/${jobId}`,
+      method: 'GET',
+      signal,
+    },
+    options,
+  );
+};
+
+export const getJobsRegistryControllerGetRunJobQueryKey = (
+  id: string,
+  jobId: string,
+) => {
+  return [`/api/jobs-registry/histories/${id}/jobs/${jobId}`] as const;
+};
+
+export const getJobsRegistryControllerGetRunJobQueryOptions = <
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+  TError = unknown,
+>(
+  id: string,
+  jobId: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getJobsRegistryControllerGetRunJobQueryKey(id, jobId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>
+  > = ({ signal }) =>
+    jobsRegistryControllerGetRunJob(id, jobId, requestOptions, signal);
+
+  return {
+    queryKey,
+    queryFn,
+    enabled:
+      id !== null && id !== undefined && jobId !== null && jobId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type JobsRegistryControllerGetRunJobQueryResult = NonNullable<
+  Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>
+>;
+export type JobsRegistryControllerGetRunJobQueryError = unknown;
+
+export function useJobsRegistryControllerGetRunJob<
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+  TError = unknown,
+>(
+  id: string,
+  jobId: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+          TError,
+          Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useJobsRegistryControllerGetRunJob<
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+  TError = unknown,
+>(
+  id: string,
+  jobId: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+          TError,
+          Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useJobsRegistryControllerGetRunJob<
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+  TError = unknown,
+>(
+  id: string,
+  jobId: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get Run Job
+ */
+
+export function useJobsRegistryControllerGetRunJob<
+  TData = Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+  TError = unknown,
+>(
+  id: string,
+  jobId: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof jobsRegistryControllerGetRunJob>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getJobsRegistryControllerGetRunJobQueryOptions(
+    id,
+    jobId,
+    options,
+  );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
  * Reset job status to pending, clear workerId, and increment retry count
  * @summary Re-run a job
  */
@@ -33152,6 +34058,101 @@ export function useWorkspaceProxiesControllerSupport<
 }
 
 /**
+ * Creates each entry on its own, disabled, with the same rules as create. An invalid entry is reported in `results` and does not stop the others. Credentials and header values are never returned.
+ * @summary Import upstream proxies
+ */
+export const workspaceProxiesControllerImport = (
+  importWorkspaceProxiesDto: ImportWorkspaceProxiesDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<ImportWorkspaceProxiesResultDto>(
+    {
+      url: `/api/workspace-proxies/import`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: importWorkspaceProxiesDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getWorkspaceProxiesControllerImportMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof workspaceProxiesControllerImport>>,
+    TError,
+    { data: ImportWorkspaceProxiesDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof workspaceProxiesControllerImport>>,
+  TError,
+  { data: ImportWorkspaceProxiesDto },
+  TContext
+> => {
+  const mutationKey = ['workspaceProxiesControllerImport'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof workspaceProxiesControllerImport>>,
+    { data: ImportWorkspaceProxiesDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return workspaceProxiesControllerImport(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type WorkspaceProxiesControllerImportMutationResult = NonNullable<
+  Awaited<ReturnType<typeof workspaceProxiesControllerImport>>
+>;
+export type WorkspaceProxiesControllerImportMutationBody =
+  ImportWorkspaceProxiesDto;
+export type WorkspaceProxiesControllerImportMutationError = unknown;
+
+/**
+ * @summary Import upstream proxies
+ */
+export const useWorkspaceProxiesControllerImport = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof workspaceProxiesControllerImport>>,
+      TError,
+      { data: ImportWorkspaceProxiesDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof workspaceProxiesControllerImport>>,
+  TError,
+  { data: ImportWorkspaceProxiesDto },
+  TContext
+> => {
+  return useMutation(
+    getWorkspaceProxiesControllerImportMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
  * Changes the given fields. Omitted credentials are kept; `clearCredentials` removes them.
  * @summary Update an upstream proxy
  */
@@ -34836,6 +35837,781 @@ export const useSystemConfigsControllerConfirmLogoUpload = <
 };
 
 /**
+ * The JSON Schema (Draft 2020-12) of every provider type, discriminated by `type`. The console renders the provider form from it, and create and update validate against the same schema
+ * @summary Get the SSO provider schemas
+ */
+export const ssoProvidersControllerGetSchemas = (
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<SsoSchemasResponseDto>(
+    { url: `/api/admin/sso-providers/schemas`, method: 'GET', signal },
+    options,
+  );
+};
+
+export const getSsoProvidersControllerGetSchemasQueryKey = () => {
+  return [`/api/admin/sso-providers/schemas`] as const;
+};
+
+export const getSsoProvidersControllerGetSchemasQueryOptions = <
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+  TError = unknown,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getSsoProvidersControllerGetSchemasQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>
+  > = ({ signal }) => ssoProvidersControllerGetSchemas(requestOptions, signal);
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type SsoProvidersControllerGetSchemasQueryResult = NonNullable<
+  Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>
+>;
+export type SsoProvidersControllerGetSchemasQueryError = unknown;
+
+export function useSsoProvidersControllerGetSchemas<
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+  TError = unknown,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+          TError,
+          Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useSsoProvidersControllerGetSchemas<
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+          TError,
+          Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useSsoProvidersControllerGetSchemas<
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get the SSO provider schemas
+ */
+
+export function useSsoProvidersControllerGetSchemas<
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof ssoProvidersControllerGetSchemas>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getSsoProvidersControllerGetSchemasQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Direct-to-storage upload into the system bucket. Images only. Confirm the upload next, then put the returned path in `logoPath` of the provider config
+ * @summary Create a presigned URL to upload a provider logo
+ */
+export const ssoProvidersControllerPresignLogo = (
+  logoPresignRequestDto: LogoPresignRequestDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<LogoPresignResponseDto>(
+    {
+      url: `/api/admin/sso-providers/logo/presign`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: logoPresignRequestDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getSsoProvidersControllerPresignLogoMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof ssoProvidersControllerPresignLogo>>,
+    TError,
+    { data: LogoPresignRequestDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof ssoProvidersControllerPresignLogo>>,
+  TError,
+  { data: LogoPresignRequestDto },
+  TContext
+> => {
+  const mutationKey = ['ssoProvidersControllerPresignLogo'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof ssoProvidersControllerPresignLogo>>,
+    { data: LogoPresignRequestDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return ssoProvidersControllerPresignLogo(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SsoProvidersControllerPresignLogoMutationResult = NonNullable<
+  Awaited<ReturnType<typeof ssoProvidersControllerPresignLogo>>
+>;
+export type SsoProvidersControllerPresignLogoMutationBody =
+  LogoPresignRequestDto;
+export type SsoProvidersControllerPresignLogoMutationError = unknown;
+
+/**
+ * @summary Create a presigned URL to upload a provider logo
+ */
+export const useSsoProvidersControllerPresignLogo = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof ssoProvidersControllerPresignLogo>>,
+      TError,
+      { data: LogoPresignRequestDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof ssoProvidersControllerPresignLogo>>,
+  TError,
+  { data: LogoPresignRequestDto },
+  TContext
+> => {
+  return useMutation(
+    getSsoProvidersControllerPresignLogoMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Checks the uploaded object (extension, content type, size up to 5 MB) and returns the `logoPath` for the provider config. The logo belongs to a provider once that config is saved
+ * @summary Confirm an uploaded provider logo
+ */
+export const ssoProvidersControllerConfirmLogo = (
+  confirmLogoRequestDto: ConfirmLogoRequestDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<SsoLogoConfirmResponseDto>(
+    {
+      url: `/api/admin/sso-providers/logo/confirm`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: confirmLogoRequestDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getSsoProvidersControllerConfirmLogoMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof ssoProvidersControllerConfirmLogo>>,
+    TError,
+    { data: ConfirmLogoRequestDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof ssoProvidersControllerConfirmLogo>>,
+  TError,
+  { data: ConfirmLogoRequestDto },
+  TContext
+> => {
+  const mutationKey = ['ssoProvidersControllerConfirmLogo'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof ssoProvidersControllerConfirmLogo>>,
+    { data: ConfirmLogoRequestDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return ssoProvidersControllerConfirmLogo(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SsoProvidersControllerConfirmLogoMutationResult = NonNullable<
+  Awaited<ReturnType<typeof ssoProvidersControllerConfirmLogo>>
+>;
+export type SsoProvidersControllerConfirmLogoMutationBody =
+  ConfirmLogoRequestDto;
+export type SsoProvidersControllerConfirmLogoMutationError = unknown;
+
+/**
+ * @summary Confirm an uploaded provider logo
+ */
+export const useSsoProvidersControllerConfirmLogo = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof ssoProvidersControllerConfirmLogo>>,
+      TError,
+      { data: ConfirmLogoRequestDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof ssoProvidersControllerConfirmLogo>>,
+  TError,
+  { data: ConfirmLogoRequestDto },
+  TContext
+> => {
+  return useMutation(
+    getSsoProvidersControllerConfirmLogoMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Single sign-on (OpenID Connect) providers. Client secrets are never returned; `hasClientSecret` tells whether one is stored
+ * @summary List SSO providers
+ */
+export const ssoProvidersControllerList = (
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<SsoProviderResponseDto[]>(
+    { url: `/api/admin/sso-providers`, method: 'GET', signal },
+    options,
+  );
+};
+
+export const getSsoProvidersControllerListQueryKey = () => {
+  return [`/api/admin/sso-providers`] as const;
+};
+
+export const getSsoProvidersControllerListQueryOptions = <
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+  TError = unknown,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getSsoProvidersControllerListQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof ssoProvidersControllerList>>
+  > = ({ signal }) => ssoProvidersControllerList(requestOptions, signal);
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type SsoProvidersControllerListQueryResult = NonNullable<
+  Awaited<ReturnType<typeof ssoProvidersControllerList>>
+>;
+export type SsoProvidersControllerListQueryError = unknown;
+
+export function useSsoProvidersControllerList<
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+  TError = unknown,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+          TError,
+          Awaited<ReturnType<typeof ssoProvidersControllerList>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useSsoProvidersControllerList<
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+          TError,
+          Awaited<ReturnType<typeof ssoProvidersControllerList>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useSsoProvidersControllerList<
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List SSO providers
+ */
+
+export function useSsoProvidersControllerList<
+  TData = Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof ssoProvidersControllerList>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getSsoProvidersControllerListQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Adds an OpenID Connect provider of the given `type`; `config` is validated against that type's schema. It is offered on the sign-in page at once when enabled
+ * @summary Create an SSO provider
+ */
+export const ssoProvidersControllerCreate = (
+  createSsoProviderDto: CreateSsoProviderDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<SsoProviderResponseDto>(
+    {
+      url: `/api/admin/sso-providers`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: createSsoProviderDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getSsoProvidersControllerCreateMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof ssoProvidersControllerCreate>>,
+    TError,
+    { data: CreateSsoProviderDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof ssoProvidersControllerCreate>>,
+  TError,
+  { data: CreateSsoProviderDto },
+  TContext
+> => {
+  const mutationKey = ['ssoProvidersControllerCreate'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof ssoProvidersControllerCreate>>,
+    { data: CreateSsoProviderDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return ssoProvidersControllerCreate(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SsoProvidersControllerCreateMutationResult = NonNullable<
+  Awaited<ReturnType<typeof ssoProvidersControllerCreate>>
+>;
+export type SsoProvidersControllerCreateMutationBody = CreateSsoProviderDto;
+export type SsoProvidersControllerCreateMutationError = unknown;
+
+/**
+ * @summary Create an SSO provider
+ */
+export const useSsoProvidersControllerCreate = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof ssoProvidersControllerCreate>>,
+      TError,
+      { data: CreateSsoProviderDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof ssoProvidersControllerCreate>>,
+  TError,
+  { data: CreateSsoProviderDto },
+  TContext
+> => {
+  return useMutation(
+    getSsoProvidersControllerCreateMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Only the fields in `config` change; the result is validated against the type's schema. `null` clears a field, an empty client secret keeps the stored one. The provider ID cannot change
+ * @summary Update an SSO provider
+ */
+export const ssoProvidersControllerUpdate = (
+  id: string,
+  updateSsoProviderDto: UpdateSsoProviderDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<SsoProviderResponseDto>(
+    {
+      url: `/api/admin/sso-providers/${id}`,
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      data: updateSsoProviderDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getSsoProvidersControllerUpdateMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof ssoProvidersControllerUpdate>>,
+    TError,
+    { id: string; data: UpdateSsoProviderDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof ssoProvidersControllerUpdate>>,
+  TError,
+  { id: string; data: UpdateSsoProviderDto },
+  TContext
+> => {
+  const mutationKey = ['ssoProvidersControllerUpdate'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof ssoProvidersControllerUpdate>>,
+    { id: string; data: UpdateSsoProviderDto }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return ssoProvidersControllerUpdate(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SsoProvidersControllerUpdateMutationResult = NonNullable<
+  Awaited<ReturnType<typeof ssoProvidersControllerUpdate>>
+>;
+export type SsoProvidersControllerUpdateMutationBody = UpdateSsoProviderDto;
+export type SsoProvidersControllerUpdateMutationError = unknown;
+
+/**
+ * @summary Update an SSO provider
+ */
+export const useSsoProvidersControllerUpdate = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof ssoProvidersControllerUpdate>>,
+      TError,
+      { id: string; data: UpdateSsoProviderDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof ssoProvidersControllerUpdate>>,
+  TError,
+  { id: string; data: UpdateSsoProviderDto },
+  TContext
+> => {
+  return useMutation(
+    getSsoProvidersControllerUpdateMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Removes the provider. Users who signed in with it keep their account but can no longer sign in through it, and are signed out (except the admin making the change)
+ * @summary Delete an SSO provider
+ */
+export const ssoProvidersControllerRemove = (
+  id: string,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<DefaultMessageResponseDto>(
+    { url: `/api/admin/sso-providers/${id}`, method: 'DELETE', signal },
+    options,
+  );
+};
+
+export const getSsoProvidersControllerRemoveMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof ssoProvidersControllerRemove>>,
+    TError,
+    { id: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof ssoProvidersControllerRemove>>,
+  TError,
+  { id: string },
+  TContext
+> => {
+  const mutationKey = ['ssoProvidersControllerRemove'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof ssoProvidersControllerRemove>>,
+    { id: string }
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return ssoProvidersControllerRemove(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SsoProvidersControllerRemoveMutationResult = NonNullable<
+  Awaited<ReturnType<typeof ssoProvidersControllerRemove>>
+>;
+
+export type SsoProvidersControllerRemoveMutationError = unknown;
+
+/**
+ * @summary Delete an SSO provider
+ */
+export const useSsoProvidersControllerRemove = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof ssoProvidersControllerRemove>>,
+      TError,
+      { id: string },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof ssoProvidersControllerRemove>>,
+  TError,
+  { id: string },
+  TContext
+> => {
+  return useMutation(
+    getSsoProvidersControllerRemoveMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
  * Search assets and targets
  * @summary Search assets and targets
  */
@@ -35731,44 +37507,44 @@ export const useSearchControllerDeleteSearchHistory = <
 };
 
 /**
- * Initiates a vulnerability scan for one or more targets. Domain, CIDR and IP targets run the vulnerability_scan_basic workflow (nuclei); Git organization targets run the repository_scan workflow.
- * @summary Scan targets
+ * Records a finding by hand (pentest, bug bounty, audit). It always waits in the review queue (pending review) and only counts as a finding once a reviewer approves it. Channel is derived from the principal and cannot be set in the body.
+ * @summary Create a vulnerability manually
  */
-export const vulnerabilitiesControllerScan = (
-  scanDto: ScanDto,
+export const vulnerabilitiesControllerCreateVulnerability = (
+  createVulnerabilityDto: CreateVulnerabilityDto,
   options?: SecondParameter<typeof orvalClient>,
   signal?: AbortSignal,
 ) => {
-  return orvalClient<AppResponseSerialization>(
+  return orvalClient<CreateVulnerabilityResponseDto>(
     {
-      url: `/api/vulnerabilities/scan`,
+      url: `/api/vulnerabilities`,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      data: scanDto,
+      data: createVulnerabilityDto,
       signal,
     },
     options,
   );
 };
 
-export const getVulnerabilitiesControllerScanMutationOptions = <
+export const getVulnerabilitiesControllerCreateVulnerabilityMutationOptions = <
   TError = unknown,
   TContext = unknown,
 >(options?: {
   mutation?: UseMutationOptions<
-    Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+    Awaited<ReturnType<typeof vulnerabilitiesControllerCreateVulnerability>>,
     TError,
-    { data: ScanDto },
+    { data: CreateVulnerabilityDto },
     TContext
   >;
   request?: SecondParameter<typeof orvalClient>;
 }): UseMutationOptions<
-  Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+  Awaited<ReturnType<typeof vulnerabilitiesControllerCreateVulnerability>>,
   TError,
-  { data: ScanDto },
+  { data: CreateVulnerabilityDto },
   TContext
 > => {
-  const mutationKey = ['vulnerabilitiesControllerScan'];
+  const mutationKey = ['vulnerabilitiesControllerCreateVulnerability'];
   const { mutation: mutationOptions, request: requestOptions } = options
     ? options.mutation &&
       'mutationKey' in options.mutation &&
@@ -35778,48 +37554,50 @@ export const getVulnerabilitiesControllerScanMutationOptions = <
     : { mutation: { mutationKey }, request: undefined };
 
   const mutationFn: MutationFunction<
-    Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
-    { data: ScanDto }
+    Awaited<ReturnType<typeof vulnerabilitiesControllerCreateVulnerability>>,
+    { data: CreateVulnerabilityDto }
   > = (props) => {
     const { data } = props ?? {};
 
-    return vulnerabilitiesControllerScan(data, requestOptions);
+    return vulnerabilitiesControllerCreateVulnerability(data, requestOptions);
   };
 
   return { mutationFn, ...mutationOptions };
 };
 
-export type VulnerabilitiesControllerScanMutationResult = NonNullable<
-  Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>
->;
-export type VulnerabilitiesControllerScanMutationBody = ScanDto;
-export type VulnerabilitiesControllerScanMutationError = unknown;
+export type VulnerabilitiesControllerCreateVulnerabilityMutationResult =
+  NonNullable<
+    Awaited<ReturnType<typeof vulnerabilitiesControllerCreateVulnerability>>
+  >;
+export type VulnerabilitiesControllerCreateVulnerabilityMutationBody =
+  CreateVulnerabilityDto;
+export type VulnerabilitiesControllerCreateVulnerabilityMutationError = unknown;
 
 /**
- * @summary Scan targets
+ * @summary Create a vulnerability manually
  */
-export const useVulnerabilitiesControllerScan = <
+export const useVulnerabilitiesControllerCreateVulnerability = <
   TError = unknown,
   TContext = unknown,
 >(
   options?: {
     mutation?: UseMutationOptions<
-      Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+      Awaited<ReturnType<typeof vulnerabilitiesControllerCreateVulnerability>>,
       TError,
-      { data: ScanDto },
+      { data: CreateVulnerabilityDto },
       TContext
     >;
     request?: SecondParameter<typeof orvalClient>;
   },
   queryClient?: QueryClient,
 ): UseMutationResult<
-  Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+  Awaited<ReturnType<typeof vulnerabilitiesControllerCreateVulnerability>>,
   TError,
-  { data: ScanDto },
+  { data: CreateVulnerabilityDto },
   TContext
 > => {
   return useMutation(
-    getVulnerabilitiesControllerScanMutationOptions(options),
+    getVulnerabilitiesControllerCreateVulnerabilityMutationOptions(options),
     queryClient,
   );
 };
@@ -36218,6 +37996,100 @@ export function useVulnerabilitiesControllerGetVulnerabilities<
 
   return withQueryKey(query, queryOptions.queryKey);
 }
+
+/**
+ * Initiates a vulnerability scan for one or more targets. Domain, CIDR and IP targets run the vulnerability_scan_basic workflow (nuclei); Git organization targets run the repository_scan workflow.
+ * @summary Scan targets
+ */
+export const vulnerabilitiesControllerScan = (
+  scanDto: ScanDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<AppResponseSerialization>(
+    {
+      url: `/api/vulnerabilities/scan`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: scanDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getVulnerabilitiesControllerScanMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+    TError,
+    { data: ScanDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+  TError,
+  { data: ScanDto },
+  TContext
+> => {
+  const mutationKey = ['vulnerabilitiesControllerScan'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+    { data: ScanDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return vulnerabilitiesControllerScan(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type VulnerabilitiesControllerScanMutationResult = NonNullable<
+  Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>
+>;
+export type VulnerabilitiesControllerScanMutationBody = ScanDto;
+export type VulnerabilitiesControllerScanMutationError = unknown;
+
+/**
+ * @summary Scan targets
+ */
+export const useVulnerabilitiesControllerScan = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+      TError,
+      { data: ScanDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof vulnerabilitiesControllerScan>>,
+  TError,
+  { data: ScanDto },
+  TContext
+> => {
+  return useMutation(
+    getVulnerabilitiesControllerScanMutationOptions(options),
+    queryClient,
+  );
+};
 
 /**
  * Open findings per severity, plus lifecycle counts: per detection status, new in 7 days, resurfaced and fixed in 30 days, overdue, AI proposals pending review, and mean time to remediate per severity (findings fixed in the last 90 days).
@@ -39324,7 +41196,7 @@ export function useStatisticControllerGetTopTagsAssets<
 }
 
 /**
- * Retrieves the top 10 countries by IP count for a workspace. Batches IP lookups to the geo IP service and aggregates results by country.
+ * Retrieves the number of IP addresses per country for a workspace, most IPs first, from the stored IP geolocations. IPs whose location is not resolved yet are not counted.
  * @summary Get asset locations
  */
 export const statisticControllerGetAssetLocations = (
@@ -40321,6 +42193,1314 @@ export function useStatisticControllerGetTopTechnologies<
 
   return withQueryKey(query, queryOptions.queryKey);
 }
+
+/**
+ * The permission keys you hold that an API key may carry, a description of each in the language of the request, plus what the read and write presets expand to for you right now.
+ * @summary List the scopes you can grant to an API key
+ */
+export const apiKeysControllerGrantableScopes = (
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<GrantableScopesDto>(
+    { url: `/api/api-keys/grantable-scopes`, method: 'GET', signal },
+    options,
+  );
+};
+
+export const getApiKeysControllerGrantableScopesQueryKey = () => {
+  return [`/api/api-keys/grantable-scopes`] as const;
+};
+
+export const getApiKeysControllerGrantableScopesQueryOptions = <
+  TData = Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+  TError = unknown,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getApiKeysControllerGrantableScopesQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>
+  > = ({ signal }) => apiKeysControllerGrantableScopes(requestOptions, signal);
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ApiKeysControllerGrantableScopesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>
+>;
+export type ApiKeysControllerGrantableScopesQueryError = unknown;
+
+export function useApiKeysControllerGrantableScopes<
+  TData = Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+  TError = unknown,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerGrantableScopes<
+  TData = Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerGrantableScopes<
+  TData = Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List the scopes you can grant to an API key
+ */
+
+export function useApiKeysControllerGrantableScopes<
+  TData = Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGrantableScopes>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getApiKeysControllerGrantableScopesQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Issues a key for you in this workspace, limited to scopes you hold now. Give either a preset or scopes; omit expiresAt for a key that never expires (otherwise at most 365 days). The response carries the full token once; it cannot be read again.
+ * @summary Create an API key
+ */
+export const apiKeysControllerCreate = (
+  createApiKeyDto: CreateApiKeyDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<CreateApiKeyResponseDto>(
+    {
+      url: `/api/api-keys`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: createApiKeyDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getApiKeysControllerCreateMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof apiKeysControllerCreate>>,
+    TError,
+    { data: CreateApiKeyDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof apiKeysControllerCreate>>,
+  TError,
+  { data: CreateApiKeyDto },
+  TContext
+> => {
+  const mutationKey = ['apiKeysControllerCreate'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof apiKeysControllerCreate>>,
+    { data: CreateApiKeyDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return apiKeysControllerCreate(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApiKeysControllerCreateMutationResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerCreate>>
+>;
+export type ApiKeysControllerCreateMutationBody = CreateApiKeyDto;
+export type ApiKeysControllerCreateMutationError = unknown;
+
+/**
+ * @summary Create an API key
+ */
+export const useApiKeysControllerCreate = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof apiKeysControllerCreate>>,
+      TError,
+      { data: CreateApiKeyDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof apiKeysControllerCreate>>,
+  TError,
+  { data: CreateApiKeyDto },
+  TContext
+> => {
+  return useMutation(
+    getApiKeysControllerCreateMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Your own keys in this workspace, disabled and expired ones included, newest first.
+ * @summary List your API keys
+ */
+export const apiKeysControllerList = (
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<ApiKeyDto[]>(
+    { url: `/api/api-keys`, method: 'GET', signal },
+    options,
+  );
+};
+
+export const getApiKeysControllerListQueryKey = () => {
+  return [`/api/api-keys`] as const;
+};
+
+export const getApiKeysControllerListQueryOptions = <
+  TData = Awaited<ReturnType<typeof apiKeysControllerList>>,
+  TError = unknown,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof apiKeysControllerList>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getApiKeysControllerListQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof apiKeysControllerList>>
+  > = ({ signal }) => apiKeysControllerList(requestOptions, signal);
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof apiKeysControllerList>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ApiKeysControllerListQueryResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerList>>
+>;
+export type ApiKeysControllerListQueryError = unknown;
+
+export function useApiKeysControllerList<
+  TData = Awaited<ReturnType<typeof apiKeysControllerList>>,
+  TError = unknown,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerList>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerList>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerList>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerList<
+  TData = Awaited<ReturnType<typeof apiKeysControllerList>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerList>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerList>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerList>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerList<
+  TData = Awaited<ReturnType<typeof apiKeysControllerList>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerList>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List your API keys
+ */
+
+export function useApiKeysControllerList<
+  TData = Awaited<ReturnType<typeof apiKeysControllerList>>,
+  TError = unknown,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerList>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getApiKeysControllerListQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Keys of all members, newest first. Optional filters, combined with AND: memberId (one member), search (case-insensitive text in the key name or public id; % and _ are literal) and status (active, disabled or expired, judged at the time of the request; expired wins over disabled). total and pageCount count the matching keys. Paginated.
+ * @summary List every API key of the workspace
+ */
+export const apiKeysControllerListWorkspace = (
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<GetManyApiKeyDtoDto>(
+    { url: `/api/api-keys/workspace`, method: 'GET', params, signal },
+    options,
+  );
+};
+
+export const getApiKeysControllerListWorkspaceInfiniteQueryKey = (
+  params?: ApiKeysControllerListWorkspaceParams,
+) => {
+  return [
+    'infinite',
+    `/api/api-keys/workspace`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getApiKeysControllerListWorkspaceQueryKey = (
+  params?: ApiKeysControllerListWorkspaceParams,
+) => {
+  return [`/api/api-keys/workspace`, ...(params ? [params] : [])] as const;
+};
+
+export const getApiKeysControllerListWorkspaceInfiniteQueryOptions = <
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+    ApiKeysControllerListWorkspaceParams['page']
+  >,
+  TError = unknown,
+>(
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData,
+        QueryKey,
+        ApiKeysControllerListWorkspaceParams['page']
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getApiKeysControllerListWorkspaceInfiniteQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+    QueryKey,
+    ApiKeysControllerListWorkspaceParams['page']
+  > = ({ signal, pageParam }) =>
+    apiKeysControllerListWorkspace(
+      { ...params, page: pageParam ?? params?.['page'] },
+      requestOptions,
+      signal,
+    );
+
+  return { queryKey, queryFn, ...queryOptions } as UseInfiniteQueryOptions<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+    TError,
+    TData,
+    QueryKey,
+    ApiKeysControllerListWorkspaceParams['page']
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ApiKeysControllerListWorkspaceInfiniteQueryResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>
+>;
+export type ApiKeysControllerListWorkspaceInfiniteQueryError = unknown;
+
+export function useApiKeysControllerListWorkspaceInfinite<
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+    ApiKeysControllerListWorkspaceParams['page']
+  >,
+  TError = unknown,
+>(
+  params: undefined | ApiKeysControllerListWorkspaceParams,
+  options: {
+    query: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData,
+        QueryKey,
+        ApiKeysControllerListWorkspaceParams['page']
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+          QueryKey
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerListWorkspaceInfinite<
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+    ApiKeysControllerListWorkspaceParams['page']
+  >,
+  TError = unknown,
+>(
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData,
+        QueryKey,
+        ApiKeysControllerListWorkspaceParams['page']
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+          QueryKey
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerListWorkspaceInfinite<
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+    ApiKeysControllerListWorkspaceParams['page']
+  >,
+  TError = unknown,
+>(
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData,
+        QueryKey,
+        ApiKeysControllerListWorkspaceParams['page']
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List every API key of the workspace
+ */
+
+export function useApiKeysControllerListWorkspaceInfinite<
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+    ApiKeysControllerListWorkspaceParams['page']
+  >,
+  TError = unknown,
+>(
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData,
+        QueryKey,
+        ApiKeysControllerListWorkspaceParams['page']
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getApiKeysControllerListWorkspaceInfiniteQueryOptions(
+    params,
+    options,
+  );
+
+  const query = useInfiniteQuery(
+    queryOptions,
+    queryClient,
+  ) as UseInfiniteQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getApiKeysControllerListWorkspaceQueryOptions = <
+  TData = Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+  TError = unknown,
+>(
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getApiKeysControllerListWorkspaceQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>
+  > = ({ signal }) =>
+    apiKeysControllerListWorkspace(params, requestOptions, signal);
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ApiKeysControllerListWorkspaceQueryResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>
+>;
+export type ApiKeysControllerListWorkspaceQueryError = unknown;
+
+export function useApiKeysControllerListWorkspace<
+  TData = Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+  TError = unknown,
+>(
+  params: undefined | ApiKeysControllerListWorkspaceParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerListWorkspace<
+  TData = Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+  TError = unknown,
+>(
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerListWorkspace<
+  TData = Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+  TError = unknown,
+>(
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List every API key of the workspace
+ */
+
+export function useApiKeysControllerListWorkspace<
+  TData = Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+  TError = unknown,
+>(
+  params?: ApiKeysControllerListWorkspaceParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerListWorkspace>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getApiKeysControllerListWorkspaceQueryOptions(
+    params,
+    options,
+  );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * One of your keys, or anyone's with apikey.manage. A key you may not see is answered as not found.
+ * @summary Get an API key
+ */
+export const apiKeysControllerGet = (
+  id: string,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<ApiKeyDto>(
+    { url: `/api/api-keys/${id}`, method: 'GET', signal },
+    options,
+  );
+};
+
+export const getApiKeysControllerGetQueryKey = (id: string) => {
+  return [`/api/api-keys/${id}`] as const;
+};
+
+export const getApiKeysControllerGetQueryOptions = <
+  TData = Awaited<ReturnType<typeof apiKeysControllerGet>>,
+  TError = unknown,
+>(
+  id: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGet>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getApiKeysControllerGetQueryKey(id);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof apiKeysControllerGet>>
+  > = ({ signal }) => apiKeysControllerGet(id, requestOptions, signal);
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: id !== null && id !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof apiKeysControllerGet>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ApiKeysControllerGetQueryResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerGet>>
+>;
+export type ApiKeysControllerGetQueryError = unknown;
+
+export function useApiKeysControllerGet<
+  TData = Awaited<ReturnType<typeof apiKeysControllerGet>>,
+  TError = unknown,
+>(
+  id: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGet>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerGet>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerGet>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerGet<
+  TData = Awaited<ReturnType<typeof apiKeysControllerGet>>,
+  TError = unknown,
+>(
+  id: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGet>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof apiKeysControllerGet>>,
+          TError,
+          Awaited<ReturnType<typeof apiKeysControllerGet>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useApiKeysControllerGet<
+  TData = Awaited<ReturnType<typeof apiKeysControllerGet>>,
+  TError = unknown,
+>(
+  id: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGet>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get an API key
+ */
+
+export function useApiKeysControllerGet<
+  TData = Awaited<ReturnType<typeof apiKeysControllerGet>>,
+  TError = unknown,
+>(
+  id: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof apiKeysControllerGet>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getApiKeysControllerGetQueryOptions(id, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Changes the name, the scopes, or both of one of your own keys, in any status; at least one field. Scopes are given as a preset (read or write, expanded against your permissions now) or as an explicit list, never both, and are limited like at issue: not empty, nothing a key may not carry, nothing you do not hold now. Only the owner edits a key, even with apikey.manage; another member's key is answered as not found. The new scopes apply from the very next request.
+ * @summary Edit an API key
+ */
+export const apiKeysControllerUpdate = (
+  id: string,
+  updateApiKeyDto: UpdateApiKeyDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<ApiKeyDto>(
+    {
+      url: `/api/api-keys/${id}`,
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      data: updateApiKeyDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getApiKeysControllerUpdateMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof apiKeysControllerUpdate>>,
+    TError,
+    { id: string; data: UpdateApiKeyDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof apiKeysControllerUpdate>>,
+  TError,
+  { id: string; data: UpdateApiKeyDto },
+  TContext
+> => {
+  const mutationKey = ['apiKeysControllerUpdate'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof apiKeysControllerUpdate>>,
+    { id: string; data: UpdateApiKeyDto }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return apiKeysControllerUpdate(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApiKeysControllerUpdateMutationResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerUpdate>>
+>;
+export type ApiKeysControllerUpdateMutationBody = UpdateApiKeyDto;
+export type ApiKeysControllerUpdateMutationError = unknown;
+
+/**
+ * @summary Edit an API key
+ */
+export const useApiKeysControllerUpdate = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof apiKeysControllerUpdate>>,
+      TError,
+      { id: string; data: UpdateApiKeyDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof apiKeysControllerUpdate>>,
+  TError,
+  { id: string; data: UpdateApiKeyDto },
+  TContext
+> => {
+  return useMutation(
+    getApiKeysControllerUpdateMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Switches the keys off at once: their tokens are refused like an unknown one until you enable them again. Give 1 to 100 distinct ids. All or nothing: if any id is not found (or is another member's key and you lack apikey.manage) the answer is 404 and nothing changes. An expired key can be disabled. count is the number of keys this call changed; a key that was already disabled is not counted. Your own keys need apikey.write, other members' keys also apikey.manage.
+ * @summary Disable API keys
+ */
+export const apiKeysControllerDisable = (
+  bulkApiKeyIdsDto: BulkApiKeyIdsDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<BulkApiKeyResultDto>(
+    {
+      url: `/api/api-keys/disable`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: bulkApiKeyIdsDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getApiKeysControllerDisableMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof apiKeysControllerDisable>>,
+    TError,
+    { data: BulkApiKeyIdsDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof apiKeysControllerDisable>>,
+  TError,
+  { data: BulkApiKeyIdsDto },
+  TContext
+> => {
+  const mutationKey = ['apiKeysControllerDisable'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof apiKeysControllerDisable>>,
+    { data: BulkApiKeyIdsDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return apiKeysControllerDisable(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApiKeysControllerDisableMutationResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerDisable>>
+>;
+export type ApiKeysControllerDisableMutationBody = BulkApiKeyIdsDto;
+export type ApiKeysControllerDisableMutationError = unknown;
+
+/**
+ * @summary Disable API keys
+ */
+export const useApiKeysControllerDisable = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof apiKeysControllerDisable>>,
+      TError,
+      { data: BulkApiKeyIdsDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof apiKeysControllerDisable>>,
+  TError,
+  { data: BulkApiKeyIdsDto },
+  TContext
+> => {
+  return useMutation(
+    getApiKeysControllerDisableMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Switches disabled keys on again. Give 1 to 100 distinct ids. All or nothing: any id that is not found is 404, and if any selected key is expired the answer is 409 (an expired key cannot be enabled); nothing changes in either case. count is the number of keys this call changed; a key that was already enabled is not counted. Your own keys need apikey.write, other members' keys also apikey.manage.
+ * @summary Enable API keys
+ */
+export const apiKeysControllerEnable = (
+  bulkApiKeyIdsDto: BulkApiKeyIdsDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<BulkApiKeyResultDto>(
+    {
+      url: `/api/api-keys/enable`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: bulkApiKeyIdsDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getApiKeysControllerEnableMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof apiKeysControllerEnable>>,
+    TError,
+    { data: BulkApiKeyIdsDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof apiKeysControllerEnable>>,
+  TError,
+  { data: BulkApiKeyIdsDto },
+  TContext
+> => {
+  const mutationKey = ['apiKeysControllerEnable'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof apiKeysControllerEnable>>,
+    { data: BulkApiKeyIdsDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return apiKeysControllerEnable(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApiKeysControllerEnableMutationResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerEnable>>
+>;
+export type ApiKeysControllerEnableMutationBody = BulkApiKeyIdsDto;
+export type ApiKeysControllerEnableMutationError = unknown;
+
+/**
+ * @summary Enable API keys
+ */
+export const useApiKeysControllerEnable = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof apiKeysControllerEnable>>,
+      TError,
+      { data: BulkApiKeyIdsDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof apiKeysControllerEnable>>,
+  TError,
+  { data: BulkApiKeyIdsDto },
+  TContext
+> => {
+  return useMutation(
+    getApiKeysControllerEnableMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Deletes the keys for good: their tokens stop working and they disappear from every list. A POST with a body on purpose: proxies drop the body of a DELETE. Give 1 to 100 distinct ids. All or nothing: if any id is not found (or is another member's key and you lack apikey.manage) the answer is 404 and nothing is deleted. count is the number of keys deleted. Your own keys need apikey.write, other members' keys also apikey.manage.
+ * @summary Delete API keys
+ */
+export const apiKeysControllerRemove = (
+  bulkApiKeyIdsDto: BulkApiKeyIdsDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<BulkApiKeyResultDto>(
+    {
+      url: `/api/api-keys/delete`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: bulkApiKeyIdsDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getApiKeysControllerRemoveMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof apiKeysControllerRemove>>,
+    TError,
+    { data: BulkApiKeyIdsDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof apiKeysControllerRemove>>,
+  TError,
+  { data: BulkApiKeyIdsDto },
+  TContext
+> => {
+  const mutationKey = ['apiKeysControllerRemove'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof apiKeysControllerRemove>>,
+    { data: BulkApiKeyIdsDto }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return apiKeysControllerRemove(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApiKeysControllerRemoveMutationResult = NonNullable<
+  Awaited<ReturnType<typeof apiKeysControllerRemove>>
+>;
+export type ApiKeysControllerRemoveMutationBody = BulkApiKeyIdsDto;
+export type ApiKeysControllerRemoveMutationError = unknown;
+
+/**
+ * @summary Delete API keys
+ */
+export const useApiKeysControllerRemove = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof apiKeysControllerRemove>>,
+      TError,
+      { data: BulkApiKeyIdsDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof apiKeysControllerRemove>>,
+  TError,
+  { data: BulkApiKeyIdsDto },
+  TContext
+> => {
+  return useMutation(
+    getApiKeysControllerRemoveMutationOptions(options),
+    queryClient,
+  );
+};
 
 /**
  * Get all providers with pagination, filtered by owner
@@ -56082,22 +59262,34 @@ export const useAgentsControllerStopConversation = <
 };
 
 /**
- * Reconnects to a run still producing the conversation's answer and streams the rest via SSE, replaying what was produced before the reconnect. Returns 204 when there is nothing to resume.
+ * Reconnects to a run still producing the conversation's answer and streams the rest via SSE, replaying what was produced before the reconnect, or only what came after `starting_after` (or the `Last-Event-ID` header): the `id` of the last event received. Returns 204 when there is nothing to resume.
  * @summary Resume the active response stream
  */
 export const agentsControllerResumeStream = (
   id: string,
+  params?: AgentsControllerResumeStreamParams,
   options?: SecondParameter<typeof orvalClient>,
   signal?: AbortSignal,
 ) => {
   return orvalClient<AppResponseSerialization>(
-    { url: `/api/agents/conversations/${id}/stream`, method: 'GET', signal },
+    {
+      url: `/api/agents/conversations/${id}/stream`,
+      method: 'GET',
+      params,
+      signal,
+    },
     options,
   );
 };
 
-export const getAgentsControllerResumeStreamQueryKey = (id: string) => {
-  return [`/api/agents/conversations/${id}/stream`] as const;
+export const getAgentsControllerResumeStreamQueryKey = (
+  id: string,
+  params?: AgentsControllerResumeStreamParams,
+) => {
+  return [
+    `/api/agents/conversations/${id}/stream`,
+    ...(params ? [params] : []),
+  ] as const;
 };
 
 export const getAgentsControllerResumeStreamQueryOptions = <
@@ -56105,6 +59297,7 @@ export const getAgentsControllerResumeStreamQueryOptions = <
   TError = unknown,
 >(
   id: string,
+  params?: AgentsControllerResumeStreamParams,
   options?: {
     query?: Partial<
       UseQueryOptions<
@@ -56119,11 +59312,13 @@ export const getAgentsControllerResumeStreamQueryOptions = <
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
   const queryKey =
-    queryOptions?.queryKey ?? getAgentsControllerResumeStreamQueryKey(id);
+    queryOptions?.queryKey ??
+    getAgentsControllerResumeStreamQueryKey(id, params);
 
   const queryFn: QueryFunction<
     Awaited<ReturnType<typeof agentsControllerResumeStream>>
-  > = ({ signal }) => agentsControllerResumeStream(id, requestOptions, signal);
+  > = ({ signal }) =>
+    agentsControllerResumeStream(id, params, requestOptions, signal);
 
   return {
     queryKey,
@@ -56147,6 +59342,7 @@ export function useAgentsControllerResumeStream<
   TError = unknown,
 >(
   id: string,
+  params: undefined | AgentsControllerResumeStreamParams,
   options: {
     query: Partial<
       UseQueryOptions<
@@ -56174,6 +59370,7 @@ export function useAgentsControllerResumeStream<
   TError = unknown,
 >(
   id: string,
+  params?: AgentsControllerResumeStreamParams,
   options?: {
     query?: Partial<
       UseQueryOptions<
@@ -56201,6 +59398,7 @@ export function useAgentsControllerResumeStream<
   TError = unknown,
 >(
   id: string,
+  params?: AgentsControllerResumeStreamParams,
   options?: {
     query?: Partial<
       UseQueryOptions<
@@ -56224,6 +59422,7 @@ export function useAgentsControllerResumeStream<
   TError = unknown,
 >(
   id: string,
+  params?: AgentsControllerResumeStreamParams,
   options?: {
     query?: Partial<
       UseQueryOptions<
@@ -56238,7 +59437,11 @@ export function useAgentsControllerResumeStream<
 ): UseQueryResult<TData, TError> & {
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
-  const queryOptions = getAgentsControllerResumeStreamQueryOptions(id, options);
+  const queryOptions = getAgentsControllerResumeStreamQueryOptions(
+    id,
+    params,
+    options,
+  );
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<
     TData,
@@ -56888,102 +60091,6 @@ export const useAgentsControllerRevokeCommandApproval = <
 > => {
   return useMutation(
     getAgentsControllerRevokeCommandApprovalMutationOptions(options),
-    queryClient,
-  );
-};
-
-/**
- * Decide a plan the agent is waiting on (PLAN approval mode); approving picks whether it runs in auto or manual mode
- * @summary Approve or reject a plan
- */
-export const agentsControllerDecidePlanApproval = (
-  id: string,
-  decidePlanApprovalDto: DecidePlanApprovalDto,
-  options?: SecondParameter<typeof orvalClient>,
-  signal?: AbortSignal,
-) => {
-  return orvalClient<DefaultMessageResponseDto>(
-    {
-      url: `/api/agents/plan-approvals/${id}`,
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      data: decidePlanApprovalDto,
-      signal,
-    },
-    options,
-  );
-};
-
-export const getAgentsControllerDecidePlanApprovalMutationOptions = <
-  TError = unknown,
-  TContext = unknown,
->(options?: {
-  mutation?: UseMutationOptions<
-    Awaited<ReturnType<typeof agentsControllerDecidePlanApproval>>,
-    TError,
-    { id: string; data: DecidePlanApprovalDto },
-    TContext
-  >;
-  request?: SecondParameter<typeof orvalClient>;
-}): UseMutationOptions<
-  Awaited<ReturnType<typeof agentsControllerDecidePlanApproval>>,
-  TError,
-  { id: string; data: DecidePlanApprovalDto },
-  TContext
-> => {
-  const mutationKey = ['agentsControllerDecidePlanApproval'];
-  const { mutation: mutationOptions, request: requestOptions } = options
-    ? options.mutation &&
-      'mutationKey' in options.mutation &&
-      options.mutation.mutationKey
-      ? options
-      : { ...options, mutation: { ...options.mutation, mutationKey } }
-    : { mutation: { mutationKey }, request: undefined };
-
-  const mutationFn: MutationFunction<
-    Awaited<ReturnType<typeof agentsControllerDecidePlanApproval>>,
-    { id: string; data: DecidePlanApprovalDto }
-  > = (props) => {
-    const { id, data } = props ?? {};
-
-    return agentsControllerDecidePlanApproval(id, data, requestOptions);
-  };
-
-  return { mutationFn, ...mutationOptions };
-};
-
-export type AgentsControllerDecidePlanApprovalMutationResult = NonNullable<
-  Awaited<ReturnType<typeof agentsControllerDecidePlanApproval>>
->;
-export type AgentsControllerDecidePlanApprovalMutationBody =
-  DecidePlanApprovalDto;
-export type AgentsControllerDecidePlanApprovalMutationError = unknown;
-
-/**
- * @summary Approve or reject a plan
- */
-export const useAgentsControllerDecidePlanApproval = <
-  TError = unknown,
-  TContext = unknown,
->(
-  options?: {
-    mutation?: UseMutationOptions<
-      Awaited<ReturnType<typeof agentsControllerDecidePlanApproval>>,
-      TError,
-      { id: string; data: DecidePlanApprovalDto },
-      TContext
-    >;
-    request?: SecondParameter<typeof orvalClient>;
-  },
-  queryClient?: QueryClient,
-): UseMutationResult<
-  Awaited<ReturnType<typeof agentsControllerDecidePlanApproval>>,
-  TError,
-  { id: string; data: DecidePlanApprovalDto },
-  TContext
-> => {
-  return useMutation(
-    getAgentsControllerDecidePlanApprovalMutationOptions(options),
     queryClient,
   );
 };
@@ -61205,6 +64312,1518 @@ export function useAgentHttpRequestsControllerGetHttpRequest<
 
   return withQueryKey(query, queryOptions.queryKey);
 }
+
+/**
+ * The latest exploration of the conversation: status, goal, counts of facts, candidates (open, confirmed, ruled out), findings and hints, coverage, and the questions waiting for an answer from you. `task` is null when none ran.
+ * @summary Get the exploration of a conversation
+ */
+export const agentExplorationControllerGetExploration = (
+  id: string,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<ExplorationSnapshotDto>(
+    {
+      url: `/api/agents/conversations/${id}/exploration`,
+      method: 'GET',
+      signal,
+    },
+    options,
+  );
+};
+
+export const getAgentExplorationControllerGetExplorationQueryKey = (
+  id: string,
+) => {
+  return [`/api/agents/conversations/${id}/exploration`] as const;
+};
+
+export const getAgentExplorationControllerGetExplorationQueryOptions = <
+  TData = Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+  TError = unknown,
+>(
+  id: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getAgentExplorationControllerGetExplorationQueryKey(id);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>
+  > = ({ signal }) =>
+    agentExplorationControllerGetExploration(id, requestOptions, signal);
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: id !== null && id !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type AgentExplorationControllerGetExplorationQueryResult = NonNullable<
+  Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>
+>;
+export type AgentExplorationControllerGetExplorationQueryError = unknown;
+
+export function useAgentExplorationControllerGetExploration<
+  TData = Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+  TError = unknown,
+>(
+  id: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+          TError,
+          Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExploration<
+  TData = Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+  TError = unknown,
+>(
+  id: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+          TError,
+          Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExploration<
+  TData = Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+  TError = unknown,
+>(
+  id: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get the exploration of a conversation
+ */
+
+export function useAgentExplorationControllerGetExploration<
+  TData = Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+  TError = unknown,
+>(
+  id: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof agentExplorationControllerGetExploration>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getAgentExplorationControllerGetExplorationQueryOptions(
+    id,
+    options,
+  );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Starts an exploration toward a goal in this conversation: the orchestrator dispatches specialist subagents and the graph records what they find. Empties the todo list of the conversation. Refused while another exploration of the conversation runs.
+ * @summary Start an exploration
+ */
+export const agentExplorationControllerStartExploration = (
+  id: string,
+  startExplorationDto: StartExplorationDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<StartedExplorationDto>(
+    {
+      url: `/api/agents/conversations/${id}/exploration`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: startExplorationDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getAgentExplorationControllerStartExplorationMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof agentExplorationControllerStartExploration>>,
+    TError,
+    { id: string; data: StartExplorationDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof agentExplorationControllerStartExploration>>,
+  TError,
+  { id: string; data: StartExplorationDto },
+  TContext
+> => {
+  const mutationKey = ['agentExplorationControllerStartExploration'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof agentExplorationControllerStartExploration>>,
+    { id: string; data: StartExplorationDto }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return agentExplorationControllerStartExploration(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AgentExplorationControllerStartExplorationMutationResult =
+  NonNullable<
+    Awaited<ReturnType<typeof agentExplorationControllerStartExploration>>
+  >;
+export type AgentExplorationControllerStartExplorationMutationBody =
+  StartExplorationDto;
+export type AgentExplorationControllerStartExplorationMutationError = unknown;
+
+/**
+ * @summary Start an exploration
+ */
+export const useAgentExplorationControllerStartExploration = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof agentExplorationControllerStartExploration>>,
+      TError,
+      { id: string; data: StartExplorationDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof agentExplorationControllerStartExploration>>,
+  TError,
+  { id: string; data: StartExplorationDto },
+  TContext
+> => {
+  return useMutation(
+    getAgentExplorationControllerStartExplorationMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * One page of the graph of the latest exploration, nodes oldest first (the goal leads), with the edges touching them. At most 200 nodes a page.
+ * @summary Get the exploration graph
+ */
+export const agentExplorationControllerGetExplorationGraph = (
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<ExplorationGraphPageDto>(
+    {
+      url: `/api/agents/conversations/${id}/exploration/graph`,
+      method: 'GET',
+      params,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getAgentExplorationControllerGetExplorationGraphInfiniteQueryKey =
+  (
+    id: string,
+    params?: AgentExplorationControllerGetExplorationGraphParams,
+  ) => {
+    return [
+      'infinite',
+      `/api/agents/conversations/${id}/exploration/graph`,
+      ...(params ? [params] : []),
+    ] as const;
+  };
+
+export const getAgentExplorationControllerGetExplorationGraphQueryKey = (
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+) => {
+  return [
+    `/api/agents/conversations/${id}/exploration/graph`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getAgentExplorationControllerGetExplorationGraphInfiniteQueryOptions =
+  <
+    TData = InfiniteData<
+      Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>,
+      AgentExplorationControllerGetExplorationGraphParams['page']
+    >,
+    TError = unknown,
+  >(
+    id: string,
+    params?: AgentExplorationControllerGetExplorationGraphParams,
+    options?: {
+      query?: Partial<
+        UseInfiniteQueryOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >,
+          TError,
+          TData,
+          QueryKey,
+          AgentExplorationControllerGetExplorationGraphParams['page']
+        >
+      >;
+      request?: SecondParameter<typeof orvalClient>;
+    },
+  ) => {
+    const { query: queryOptions, request: requestOptions } = options ?? {};
+
+    const queryKey =
+      queryOptions?.queryKey ??
+      getAgentExplorationControllerGetExplorationGraphInfiniteQueryKey(
+        id,
+        params,
+      );
+
+    const queryFn: QueryFunction<
+      Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>,
+      QueryKey,
+      AgentExplorationControllerGetExplorationGraphParams['page']
+    > = ({ signal, pageParam }) =>
+      agentExplorationControllerGetExplorationGraph(
+        id,
+        { ...params, page: pageParam ?? params?.['page'] },
+        requestOptions,
+        signal,
+      );
+
+    return {
+      queryKey,
+      queryFn,
+      enabled: id !== null && id !== undefined,
+      ...queryOptions,
+    } as UseInfiniteQueryOptions<
+      Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>,
+      TError,
+      TData,
+      QueryKey,
+      AgentExplorationControllerGetExplorationGraphParams['page']
+    > & { queryKey: DataTag<QueryKey, TData, TError> };
+  };
+
+export type AgentExplorationControllerGetExplorationGraphInfiniteQueryResult =
+  NonNullable<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>
+  >;
+export type AgentExplorationControllerGetExplorationGraphInfiniteQueryError =
+  unknown;
+
+export function useAgentExplorationControllerGetExplorationGraphInfinite<
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>,
+    AgentExplorationControllerGetExplorationGraphParams['page']
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params: undefined | AgentExplorationControllerGetExplorationGraphParams,
+  options: {
+    query: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData,
+        QueryKey,
+        AgentExplorationControllerGetExplorationGraphParams['page']
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >,
+          TError,
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >,
+          QueryKey
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExplorationGraphInfinite<
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>,
+    AgentExplorationControllerGetExplorationGraphParams['page']
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData,
+        QueryKey,
+        AgentExplorationControllerGetExplorationGraphParams['page']
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >,
+          TError,
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >,
+          QueryKey
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExplorationGraphInfinite<
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>,
+    AgentExplorationControllerGetExplorationGraphParams['page']
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData,
+        QueryKey,
+        AgentExplorationControllerGetExplorationGraphParams['page']
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get the exploration graph
+ */
+
+export function useAgentExplorationControllerGetExplorationGraphInfinite<
+  TData = InfiniteData<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>,
+    AgentExplorationControllerGetExplorationGraphParams['page']
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData,
+        QueryKey,
+        AgentExplorationControllerGetExplorationGraphParams['page']
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions =
+    getAgentExplorationControllerGetExplorationGraphInfiniteQueryOptions(
+      id,
+      params,
+      options,
+    );
+
+  const query = useInfiniteQuery(
+    queryOptions,
+    queryClient,
+  ) as UseInfiniteQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getAgentExplorationControllerGetExplorationGraphQueryOptions = <
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getAgentExplorationControllerGetExplorationGraphQueryKey(id, params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>
+  > = ({ signal }) =>
+    agentExplorationControllerGetExplorationGraph(
+      id,
+      params,
+      requestOptions,
+      signal,
+    );
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: id !== null && id !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type AgentExplorationControllerGetExplorationGraphQueryResult =
+  NonNullable<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationGraph>>
+  >;
+export type AgentExplorationControllerGetExplorationGraphQueryError = unknown;
+
+export function useAgentExplorationControllerGetExplorationGraph<
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params: undefined | AgentExplorationControllerGetExplorationGraphParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >,
+          TError,
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExplorationGraph<
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >,
+          TError,
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+          >
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExplorationGraph<
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get the exploration graph
+ */
+
+export function useAgentExplorationControllerGetExplorationGraph<
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationGraphParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationGraph>
+        >,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions =
+    getAgentExplorationControllerGetExplorationGraphQueryOptions(
+      id,
+      params,
+      options,
+    );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Which specialist ran on which asset of the latest exploration, with its outcome and how many facts, candidates and findings it made. One page of assets (rows), at most 100 a page; the specialists are the columns.
+ * @summary Get the exploration coverage matrix
+ */
+export const agentExplorationControllerGetExplorationCoverage = (
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<ExplorationCoverageMatrixDto>(
+    {
+      url: `/api/agents/conversations/${id}/exploration/coverage`,
+      method: 'GET',
+      params,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getAgentExplorationControllerGetExplorationCoverageInfiniteQueryKey =
+  (
+    id: string,
+    params?: AgentExplorationControllerGetExplorationCoverageParams,
+  ) => {
+    return [
+      'infinite',
+      `/api/agents/conversations/${id}/exploration/coverage`,
+      ...(params ? [params] : []),
+    ] as const;
+  };
+
+export const getAgentExplorationControllerGetExplorationCoverageQueryKey = (
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+) => {
+  return [
+    `/api/agents/conversations/${id}/exploration/coverage`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getAgentExplorationControllerGetExplorationCoverageInfiniteQueryOptions =
+  <
+    TData = InfiniteData<
+      Awaited<
+        ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+      >,
+      AgentExplorationControllerGetExplorationCoverageParams['page']
+    >,
+    TError = unknown,
+  >(
+    id: string,
+    params?: AgentExplorationControllerGetExplorationCoverageParams,
+    options?: {
+      query?: Partial<
+        UseInfiniteQueryOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >,
+          TError,
+          TData,
+          QueryKey,
+          AgentExplorationControllerGetExplorationCoverageParams['page']
+        >
+      >;
+      request?: SecondParameter<typeof orvalClient>;
+    },
+  ) => {
+    const { query: queryOptions, request: requestOptions } = options ?? {};
+
+    const queryKey =
+      queryOptions?.queryKey ??
+      getAgentExplorationControllerGetExplorationCoverageInfiniteQueryKey(
+        id,
+        params,
+      );
+
+    const queryFn: QueryFunction<
+      Awaited<
+        ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+      >,
+      QueryKey,
+      AgentExplorationControllerGetExplorationCoverageParams['page']
+    > = ({ signal, pageParam }) =>
+      agentExplorationControllerGetExplorationCoverage(
+        id,
+        { ...params, page: pageParam ?? params?.['page'] },
+        requestOptions,
+        signal,
+      );
+
+    return {
+      queryKey,
+      queryFn,
+      enabled: id !== null && id !== undefined,
+      ...queryOptions,
+    } as UseInfiniteQueryOptions<
+      Awaited<
+        ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+      >,
+      TError,
+      TData,
+      QueryKey,
+      AgentExplorationControllerGetExplorationCoverageParams['page']
+    > & { queryKey: DataTag<QueryKey, TData, TError> };
+  };
+
+export type AgentExplorationControllerGetExplorationCoverageInfiniteQueryResult =
+  NonNullable<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationCoverage>>
+  >;
+export type AgentExplorationControllerGetExplorationCoverageInfiniteQueryError =
+  unknown;
+
+export function useAgentExplorationControllerGetExplorationCoverageInfinite<
+  TData = InfiniteData<
+    Awaited<
+      ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+    >,
+    AgentExplorationControllerGetExplorationCoverageParams['page']
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params: undefined | AgentExplorationControllerGetExplorationCoverageParams,
+  options: {
+    query: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData,
+        QueryKey,
+        AgentExplorationControllerGetExplorationCoverageParams['page']
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >,
+          TError,
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >,
+          QueryKey
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExplorationCoverageInfinite<
+  TData = InfiniteData<
+    Awaited<
+      ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+    >,
+    AgentExplorationControllerGetExplorationCoverageParams['page']
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData,
+        QueryKey,
+        AgentExplorationControllerGetExplorationCoverageParams['page']
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >,
+          TError,
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >,
+          QueryKey
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExplorationCoverageInfinite<
+  TData = InfiniteData<
+    Awaited<
+      ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+    >,
+    AgentExplorationControllerGetExplorationCoverageParams['page']
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData,
+        QueryKey,
+        AgentExplorationControllerGetExplorationCoverageParams['page']
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get the exploration coverage matrix
+ */
+
+export function useAgentExplorationControllerGetExplorationCoverageInfinite<
+  TData = InfiniteData<
+    Awaited<
+      ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+    >,
+    AgentExplorationControllerGetExplorationCoverageParams['page']
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+  options?: {
+    query?: Partial<
+      UseInfiniteQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData,
+        QueryKey,
+        AgentExplorationControllerGetExplorationCoverageParams['page']
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseInfiniteQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions =
+    getAgentExplorationControllerGetExplorationCoverageInfiniteQueryOptions(
+      id,
+      params,
+      options,
+    );
+
+  const query = useInfiniteQuery(
+    queryOptions,
+    queryClient,
+  ) as UseInfiniteQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getAgentExplorationControllerGetExplorationCoverageQueryOptions = <
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getAgentExplorationControllerGetExplorationCoverageQueryKey(id, params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationCoverage>>
+  > = ({ signal }) =>
+    agentExplorationControllerGetExplorationCoverage(
+      id,
+      params,
+      requestOptions,
+      signal,
+    );
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: id !== null && id !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<
+      ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+    >,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type AgentExplorationControllerGetExplorationCoverageQueryResult =
+  NonNullable<
+    Awaited<ReturnType<typeof agentExplorationControllerGetExplorationCoverage>>
+  >;
+export type AgentExplorationControllerGetExplorationCoverageQueryError =
+  unknown;
+
+export function useAgentExplorationControllerGetExplorationCoverage<
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params: undefined | AgentExplorationControllerGetExplorationCoverageParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >,
+          TError,
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExplorationCoverage<
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >,
+          TError,
+          Awaited<
+            ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+          >
+        >,
+        'initialData'
+      >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useAgentExplorationControllerGetExplorationCoverage<
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary Get the exploration coverage matrix
+ */
+
+export function useAgentExplorationControllerGetExplorationCoverage<
+  TData = Awaited<
+    ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+  >,
+  TError = unknown,
+>(
+  id: string,
+  params?: AgentExplorationControllerGetExplorationCoverageParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<
+          ReturnType<typeof agentExplorationControllerGetExplorationCoverage>
+        >,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions =
+    getAgentExplorationControllerGetExplorationCoverageQueryOptions(
+      id,
+      params,
+      options,
+    );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+/**
+ * Ends the running exploration as stopped and stops its subagents.
+ * @summary Stop the exploration
+ */
+export const agentExplorationControllerStopExploration = (
+  id: string,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<DefaultMessageResponseDto>(
+    {
+      url: `/api/agents/conversations/${id}/exploration/stop`,
+      method: 'POST',
+      signal,
+    },
+    options,
+  );
+};
+
+export const getAgentExplorationControllerStopExplorationMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof agentExplorationControllerStopExploration>>,
+    TError,
+    { id: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof agentExplorationControllerStopExploration>>,
+  TError,
+  { id: string },
+  TContext
+> => {
+  const mutationKey = ['agentExplorationControllerStopExploration'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof agentExplorationControllerStopExploration>>,
+    { id: string }
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return agentExplorationControllerStopExploration(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AgentExplorationControllerStopExplorationMutationResult =
+  NonNullable<
+    Awaited<ReturnType<typeof agentExplorationControllerStopExploration>>
+  >;
+
+export type AgentExplorationControllerStopExplorationMutationError = unknown;
+
+/**
+ * @summary Stop the exploration
+ */
+export const useAgentExplorationControllerStopExploration = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof agentExplorationControllerStopExploration>>,
+      TError,
+      { id: string },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof agentExplorationControllerStopExploration>>,
+  TError,
+  { id: string },
+  TContext
+> => {
+  return useMutation(
+    getAgentExplorationControllerStopExplorationMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Adds operator steering to the exploration graph. The orchestrator reads it in the next overview.
+ * @summary Give the exploration a hint
+ */
+export const agentExplorationControllerAddExplorationHint = (
+  id: string,
+  addExplorationHintDto: AddExplorationHintDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<DefaultMessageResponseDto>(
+    {
+      url: `/api/agents/conversations/${id}/exploration/hints`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: addExplorationHintDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getAgentExplorationControllerAddExplorationHintMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof agentExplorationControllerAddExplorationHint>>,
+    TError,
+    { id: string; data: AddExplorationHintDto },
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof agentExplorationControllerAddExplorationHint>>,
+  TError,
+  { id: string; data: AddExplorationHintDto },
+  TContext
+> => {
+  const mutationKey = ['agentExplorationControllerAddExplorationHint'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof agentExplorationControllerAddExplorationHint>>,
+    { id: string; data: AddExplorationHintDto }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return agentExplorationControllerAddExplorationHint(
+      id,
+      data,
+      requestOptions,
+    );
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AgentExplorationControllerAddExplorationHintMutationResult =
+  NonNullable<
+    Awaited<ReturnType<typeof agentExplorationControllerAddExplorationHint>>
+  >;
+export type AgentExplorationControllerAddExplorationHintMutationBody =
+  AddExplorationHintDto;
+export type AgentExplorationControllerAddExplorationHintMutationError = unknown;
+
+/**
+ * @summary Give the exploration a hint
+ */
+export const useAgentExplorationControllerAddExplorationHint = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof agentExplorationControllerAddExplorationHint>>,
+      TError,
+      { id: string; data: AddExplorationHintDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof agentExplorationControllerAddExplorationHint>>,
+  TError,
+  { id: string; data: AddExplorationHintDto },
+  TContext
+> => {
+  return useMutation(
+    getAgentExplorationControllerAddExplorationHintMutationOptions(options),
+    queryClient,
+  );
+};
+
+/**
+ * Answers a question a running agent put to you (a code, a captcha, a credential or a decision). The first answer wins. An answer to a code or credential reaches the waiting run only and is never stored.
+ * @summary Answer an operator question
+ */
+export const agentExplorationControllerAnswerOperatorQuestion = (
+  id: string,
+  answerOperatorQuestionDto: AnswerOperatorQuestionDto,
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<DefaultMessageResponseDto>(
+    {
+      url: `/api/agents/operator-questions/${id}`,
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      data: answerOperatorQuestionDto,
+      signal,
+    },
+    options,
+  );
+};
+
+export const getAgentExplorationControllerAnswerOperatorQuestionMutationOptions =
+  <TError = unknown, TContext = unknown>(options?: {
+    mutation?: UseMutationOptions<
+      Awaited<
+        ReturnType<typeof agentExplorationControllerAnswerOperatorQuestion>
+      >,
+      TError,
+      { id: string; data: AnswerOperatorQuestionDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  }): UseMutationOptions<
+    Awaited<
+      ReturnType<typeof agentExplorationControllerAnswerOperatorQuestion>
+    >,
+    TError,
+    { id: string; data: AnswerOperatorQuestionDto },
+    TContext
+  > => {
+    const mutationKey = ['agentExplorationControllerAnswerOperatorQuestion'];
+    const { mutation: mutationOptions, request: requestOptions } = options
+      ? options.mutation &&
+        'mutationKey' in options.mutation &&
+        options.mutation.mutationKey
+        ? options
+        : { ...options, mutation: { ...options.mutation, mutationKey } }
+      : { mutation: { mutationKey }, request: undefined };
+
+    const mutationFn: MutationFunction<
+      Awaited<
+        ReturnType<typeof agentExplorationControllerAnswerOperatorQuestion>
+      >,
+      { id: string; data: AnswerOperatorQuestionDto }
+    > = (props) => {
+      const { id, data } = props ?? {};
+
+      return agentExplorationControllerAnswerOperatorQuestion(
+        id,
+        data,
+        requestOptions,
+      );
+    };
+
+    return { mutationFn, ...mutationOptions };
+  };
+
+export type AgentExplorationControllerAnswerOperatorQuestionMutationResult =
+  NonNullable<
+    Awaited<ReturnType<typeof agentExplorationControllerAnswerOperatorQuestion>>
+  >;
+export type AgentExplorationControllerAnswerOperatorQuestionMutationBody =
+  AnswerOperatorQuestionDto;
+export type AgentExplorationControllerAnswerOperatorQuestionMutationError =
+  unknown;
+
+/**
+ * @summary Answer an operator question
+ */
+export const useAgentExplorationControllerAnswerOperatorQuestion = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<
+        ReturnType<typeof agentExplorationControllerAnswerOperatorQuestion>
+      >,
+      TError,
+      { id: string; data: AnswerOperatorQuestionDto },
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof agentExplorationControllerAnswerOperatorQuestion>>,
+  TError,
+  { id: string; data: AnswerOperatorQuestionDto },
+  TContext
+> => {
+  return useMutation(
+    getAgentExplorationControllerAnswerOperatorQuestionMutationOptions(options),
+    queryClient,
+  );
+};
 
 /**
  * Resources, fields, operators and relations the caller may query.
@@ -67113,6 +71732,162 @@ export function useMcpControllerHandleSSE<
 
   return withQueryKey(query, queryOptions.queryKey);
 }
+
+export const mcpControllerHandleStreamable = (
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<void>(
+    { url: `/api/mcp`, method: 'POST', signal },
+    options,
+  );
+};
+
+export const getMcpControllerHandleStreamableMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof mcpControllerHandleStreamable>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof mcpControllerHandleStreamable>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = ['mcpControllerHandleStreamable'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof mcpControllerHandleStreamable>>,
+    void
+  > = () => {
+    return mcpControllerHandleStreamable(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type McpControllerHandleStreamableMutationResult = NonNullable<
+  Awaited<ReturnType<typeof mcpControllerHandleStreamable>>
+>;
+
+export type McpControllerHandleStreamableMutationError = unknown;
+
+export const useMcpControllerHandleStreamable = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof mcpControllerHandleStreamable>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof mcpControllerHandleStreamable>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(
+    getMcpControllerHandleStreamableMutationOptions(options),
+    queryClient,
+  );
+};
+
+export const mcpControllerHandleStreamableDelete = (
+  options?: SecondParameter<typeof orvalClient>,
+  signal?: AbortSignal,
+) => {
+  return orvalClient<void>(
+    { url: `/api/mcp`, method: 'DELETE', signal },
+    options,
+  );
+};
+
+export const getMcpControllerHandleStreamableDeleteMutationOptions = <
+  TError = unknown,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof mcpControllerHandleStreamableDelete>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof orvalClient>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof mcpControllerHandleStreamableDelete>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = ['mcpControllerHandleStreamableDelete'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      'mutationKey' in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof mcpControllerHandleStreamableDelete>>,
+    void
+  > = () => {
+    return mcpControllerHandleStreamableDelete(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type McpControllerHandleStreamableDeleteMutationResult = NonNullable<
+  Awaited<ReturnType<typeof mcpControllerHandleStreamableDelete>>
+>;
+
+export type McpControllerHandleStreamableDeleteMutationError = unknown;
+
+export const useMcpControllerHandleStreamableDelete = <
+  TError = unknown,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof mcpControllerHandleStreamableDelete>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof orvalClient>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof mcpControllerHandleStreamableDelete>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(
+    getMcpControllerHandleStreamableDeleteMutationOptions(options),
+    queryClient,
+  );
+};
 
 export const mcpControllerHandleMessage = (
   options?: SecondParameter<typeof orvalClient>,

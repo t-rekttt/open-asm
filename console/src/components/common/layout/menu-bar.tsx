@@ -316,8 +316,8 @@ export function AppSidebar({
                           {t('shell.create.project')}
                         </Link>
                       </DropdownMenuItem>
-                      {/* Join keys require workspace.apikey on the API. */}
-                      {hasPermission('workspace.apikey') && (
+                      {/* Join keys require worker.write on the API. */}
+                      {hasPermission('worker.write') && (
                         <DropdownMenuItem
                           onClick={() => {
                             setOpenMobile(false);
@@ -390,7 +390,7 @@ export function AppSidebar({
                                 <span className="truncate">{t(item.title)}</span>
                                 {item.isNew && (
                                   <span className="ml-auto">
-                                    <NewBadge />
+                                    <NewBadge isNew />
                                   </span>
                                 )}
                               </Link>

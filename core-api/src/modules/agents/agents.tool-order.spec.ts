@@ -13,6 +13,7 @@ import { agentToolWith } from './agents.tools.testing';
 import { AgentsWorkflowService, SubmitResultTools } from './agents.workflow';
 import { agentFunctionsOf, validateAgentFunctions } from './tools/agent-function';
 import { currentToolName } from './tools/helpers';
+import type { AgentFunctionBuildContext } from './tools/types';
 
 // The tool tables the @AgentFunction decorators replaced, copied from the
 // code before the move: the decorators must describe exactly the same tools.
@@ -81,8 +82,30 @@ const LEGACY_MCP_TOOLS = [
   'describe_attack_surface',
   'query_attack_surface',
 ];
+// The exploration tools: each is offered only to the run that plays its role.
+// The orchestrator (the chat in Agent mode) drives; a subagent run of an
+// exploration may only ask the person something.
+const EXPLORATION_CHAT_TOOLS = [
+  'start_exploration',
+  'get_exploration_overview',
+  'prove_goal',
+  'end_exploration',
+];
+const EXPLORATION_WORKER_TOOLS = ['ask_operator'];
+// The planner loop and its worker tools are gone for good
+const REMOVED_EXPLORATION_TOOLS = [
+  'dispatch_intent',
+  'list_intents',
+  'cancel_intent',
+  'update_planner_todos',
+  'wait_for_exploration',
+  'steer_exploration',
+  'get_intent_assets',
+  'record_fact',
+];
 const LEGACY_READ_ONLY_TOOLS = [
   ...LEGACY_MCP_TOOLS,
+  'get_exploration_overview',
   'display_available_tools',
   'list_tool_config_profiles',
   'inspect_pipeline_tool',
@@ -126,11 +149,19 @@ const LEGACY_TOOL_PERMISSIONS: Record<string, string[]> = {
   add_targets: ['target.write'],
   install_tool: ['workspace.write'],
   propose_vulnerability: ['vulnerability.write'],
+  // MCP only (mcpWrite): same key as POST /vulnerabilities
+  create_vulnerability: ['vulnerability.write'],
   execute_remote_command: ['worker.write'],
   run_tool_connector: ['job.write'],
   // Same key as GET agents/http-requests[/:id]
   list_http_requests: ['agent.read'],
   get_http_request: ['agent.read'],
+  // The engine's own writes use the key of the route that starts or stops it
+  start_exploration: ['agent.write'],
+  get_exploration_overview: ['agent.read'],
+  prove_goal: ['agent.write'],
+  end_exploration: ['agent.write'],
+  ask_operator: ['agent.read'],
 };
 
 const sorted = (names: Iterable<string>) => [...names].sort();
@@ -160,7 +191,7 @@ describe('built-in tools declared with @AgentFunction', () => {
     expect(TOOL_PERMISSIONS).toEqual(LEGACY_TOOL_PERMISSIONS);
     expect(sorted(READ_ONLY_TOOLS)).toEqual(sorted(LEGACY_READ_ONLY_TOOLS));
     expect(sorted(MCP_TOOLS)).toEqual(sorted(LEGACY_MCP_TOOLS));
-    expect(sorted(Object.keys(agentTool.getMcpTools('w1')))).toEqual(
+    expect(sorted(Object.keys(agentTool.getMcpTools('w1', () => Promise.resolve(['*']))))).toEqual(
       sorted(LEGACY_MCP_TOOLS),
     );
   });
@@ -258,6 +289,40 @@ describe('built-in tools declared with @AgentFunction', () => {
   });
 });
 
+describe('exploration engine tools', () => {
+  const ENGINE_TOOLS = [...EXPLORATION_CHAT_TOOLS, ...EXPLORATION_WORKER_TOOLS];
+  const run = (exploration?: AgentFunctionBuildContext['exploration'], mode = AgentMode.AGENT) =>
+    Object.keys(
+      agentTool.getTools('w1', 'u1', mode, undefined, 'c1', undefined, null, undefined, undefined, exploration),
+    ).filter((name) => ENGINE_TOOLS.includes(name));
+
+  it('are hidden from a run outside the engine, in every mode', () => {
+    expect(run(undefined)).toEqual([]);
+    expect(run({ role: 'chat' }, AgentMode.ASK)).toEqual([]);
+  });
+
+  it('give the Agent mode chat the orchestrator tools, and a subagent run of an exploration only ask_operator', () => {
+    expect(run({ role: 'chat' })).toEqual(EXPLORATION_CHAT_TOOLS);
+    expect(run({ role: 'worker', taskId: 't1', subagentId: 's1' })).toEqual(EXPLORATION_WORKER_TOOLS);
+  });
+
+  it('no longer have the planner loop, its worker tools or a way to wait on the engine', () => {
+    const everything = BUILTIN_TOOL_CLASSES.flatMap(agentFunctionsOf).map(({ options }) => options.name);
+    for (const name of REMOVED_EXPLORATION_TOOLS) expect(everything).not.toContain(name);
+    expect(agentTool).not.toHaveProperty('getPlannerTools');
+  });
+
+  it('leave the Agent mode chat todo tools (set_todos, append_todo, transition_todo) next to them', () => {
+    const todos = Object.keys(agentTool.getTodoTools('w1', 'c1'));
+    expect(todos.sort()).toEqual(['append_todo', 'set_todos', 'transition_todo']);
+  });
+
+  it('keep the todo tools out of the built-in set a subagent run is built from', () => {
+    const builtin = BUILTIN_TOOL_CLASSES.flatMap(agentFunctionsOf).map(({ options }) => options.name);
+    for (const name of ['set_todos', 'append_todo', 'transition_todo']) expect(builtin).not.toContain(name);
+  });
+});
+
 describe('replaced attack surface lookups', () => {
   const REPLACED = [
     'enumerate_assets',
@@ -274,7 +339,7 @@ describe('replaced attack surface lookups', () => {
     const everywhere = [
       ...offered(AgentMode.ASK),
       ...offered(AgentMode.AGENT),
-      ...Object.keys(agentTool.getMcpTools('w1')),
+      ...Object.keys(agentTool.getMcpTools('w1', () => Promise.resolve(['*']))),
     ];
     for (const name of REPLACED) expect(everywhere).not.toContain(name);
   });

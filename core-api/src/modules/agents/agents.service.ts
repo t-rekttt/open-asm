@@ -33,6 +33,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
+import { TODO_ORDER } from './agents.todo';
 import { AgentsApprovalsService } from './agents.approvals';
 import {
   AgentsConfigService,
@@ -78,6 +79,7 @@ import { AgentLLMConfig } from './entities/agent-llm-config.entity';
 import { AgentMCPConfig } from './entities/agent-mcp-config.entity';
 import { AgentMessage } from './entities/agent-message.entity';
 import { AgentMessageToolCall } from './entities/tool-call.entity';
+import { BrowserTools } from './tools/browser.tools';
 import {
   type FetchedModel,
   getLLMProviderConfig,
@@ -96,6 +98,26 @@ function projectOf(
       ? { id: project.id, name: project.name, hexColor: project.hexColor }
       : null,
   };
+}
+
+/** Capability checks or browser closes run at once when chats are deleted in bulk. */
+const CLOSE_BATCH = 20;
+
+/** `fn` over `items`, CLOSE_BATCH at a time; a call that rejects yields undefined. */
+async function inBatches<T, R>(
+  items: readonly T[],
+  fn: (item: T) => Promise<R>,
+): Promise<Array<R | undefined>> {
+  const out: Array<R | undefined> = [];
+  for (let i = 0; i < items.length; i += CLOSE_BATCH) {
+    const settled = await Promise.allSettled(
+      items.slice(i, i + CLOSE_BATCH).map(fn),
+    );
+    out.push(
+      ...settled.map((r) => (r.status === 'fulfilled' ? r.value : undefined)),
+    );
+  }
+  return out;
 }
 
 @Injectable()
@@ -126,6 +148,7 @@ export class AgentsService {
     private readonly modelsCatalog: AgentsModelsCatalogService,
     private readonly subagents: AgentsSubagentsService,
     private readonly workflow: AgentsWorkflowService,
+    private readonly browserTools: BrowserTools,
   ) {}
 
   private async getDefaultLLMConfigId(
@@ -512,7 +535,7 @@ export class AgentsService {
 
     const todoEntities = await this.todoRepository.find({
       where: { conversationId: id },
-      order: { sortOrder: 'ASC' },
+      order: TODO_ORDER,
     });
     const todos = todoEntities.map((t) => ({
       id: t.id,
@@ -677,7 +700,7 @@ export class AgentsService {
     const [conversations, total] = await qb.getManyAndCount();
 
     return getManyResponse({
-      query: { ...query, page, limit } as GetManyBaseQueryParams,
+      query: { ...query, page, limit },
       data: conversations.map((c) => ({
         id: c.id,
         llmConfigId: c.llmConfigId,
@@ -737,9 +760,13 @@ export class AgentsService {
       throw new NotFoundError('Conversation not found');
     }
 
+    // Before the row goes: the close finds the worker through its pin
+    if (conversation.workerId) {
+      await this.browserTools.close(workspaceId, id);
+    }
     await this.conversationRepository.remove(conversation);
-    await this.agentsMemories.stmClear(id);
-    await this.approvals.forgetConversations([id], workspaceId, userId);
+    // The row is gone: a failing cleanup must not fail the delete or skip the rest
+    await this.forgetConversations([id], workspaceId, userId);
   }
 
   async deleteAllConversations(
@@ -748,20 +775,70 @@ export class AgentsService {
   ): Promise<void> {
     const conversations = await this.conversationRepository.find({
       where: { workspaceId, createdBy: userId },
-      select: ['id'],
+      select: ['id', 'workerId'],
     });
+    if (conversations.length === 0) return;
+    const ids = conversations.map((c) => c.id);
+    // Before the rows go
+    await this.closeMainBrowsers(workspaceId, conversations);
+    // Only the chats read above: one created in between is left untouched
     await this.conversationRepository.delete({
+      id: In(ids),
       workspaceId,
       createdBy: userId,
     });
-    await Promise.all(
-      conversations.map((c) => this.agentsMemories.stmClear(c.id)),
+    await this.forgetConversations(ids, workspaceId, userId);
+  }
+
+  /**
+   * Closes the main agent's browser of chats deleted in bulk, from the pins
+   * read with the rows: one capability check per distinct worker, then one
+   * close per chat on it, CLOSE_BATCH at a time. Best effort: never throws.
+   */
+  private async closeMainBrowsers(
+    workspaceId: string,
+    conversations: ReadonlyArray<Pick<AgentConversation, 'id' | 'workerId'>>,
+  ): Promise<void> {
+    const byWorker = new Map<string, string[]>();
+    for (const { id, workerId } of conversations) {
+      if (workerId) byWorker.set(workerId, [...(byWorker.get(workerId) ?? []), id]);
+    }
+    const workers = [...byWorker.keys()];
+    const capable = await inBatches(workers, (workerId) =>
+      this.workersService.supportsObscuraBrowser(workerId).catch((err) => {
+        this.logger.warn(
+          `Browsers on worker ${workerId} not closed: its browser support could not be read: ${String(err)}`,
+        );
+        return false;
+      }),
     );
-    await this.approvals.forgetConversations(
-      conversations.map((c) => c.id),
-      workspaceId,
-      userId,
+    const closes = workers.flatMap((workerId, i) =>
+      capable[i] === true
+        ? (byWorker.get(workerId) ?? []).map((id) => ({ workerId, id }))
+        : [],
     );
+    await inBatches(closes, ({ workerId, id }) =>
+      this.browserTools.closeOnWorker(workerId, workspaceId, id),
+    );
+  }
+
+  /** Clears what lives outside the rows of deleted chats; every step runs and a failure is logged. */
+  private async forgetConversations(
+    ids: string[],
+    workspaceId: string,
+    userId: string,
+  ): Promise<void> {
+    const results = await Promise.allSettled([
+      ...ids.map((id) => this.agentsMemories.stmClear(id)),
+      this.approvals.forgetConversations(ids, workspaceId, userId),
+    ]);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        this.logger.warn(
+          `Could not forget a deleted chat of workspace ${workspaceId}: ${String(result.reason)}`,
+        );
+      }
+    }
   }
 
   /**
@@ -776,8 +853,10 @@ export class AgentsService {
     try {
       const conversations = await this.conversationRepository.find({
         where: { projectId, workspaceId },
-        select: ['id', 'createdBy'],
+        select: ['id', 'createdBy', 'workerId'],
       });
+      // Runs before the cascade
+      await this.closeMainBrowsers(workspaceId, conversations);
       const byUser = new Map<string, string[]>();
       for (const c of conversations) {
         byUser.set(c.createdBy, [...(byUser.get(c.createdBy) ?? []), c.id]);
@@ -846,7 +925,7 @@ export class AgentsService {
     }
 
     return getManyResponse({
-      query: { ...query, page, limit } as GetManyBaseQueryParams,
+      query: { ...query, page, limit },
       data: messages.map((m) => ({
         id: m.id,
         conversationId: m.conversationId,
@@ -1066,7 +1145,7 @@ export class AgentsService {
     );
 
     return getManyResponse({
-      query: { ...query, page, limit } as GetManyBaseQueryParams,
+      query: { ...query, page, limit },
       data: data.map((r) => ({
         id: r.id,
         workspaceId: r.workspaceId,

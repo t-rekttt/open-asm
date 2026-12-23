@@ -17,6 +17,7 @@ import { saveHttpLogSession } from '../http-requests/http-log-session';
 import { AgentFunction } from './agent-function';
 import { pageForModel } from './connector.tools';
 import { deniedMessage } from './helpers';
+import { runOncePerToolCall } from './idempotency';
 import type { AgentFunctionContext } from './types';
 
 /** stderr kept in the model's result; it is not paged like stdout */
@@ -24,34 +25,25 @@ const STDERR_MAX_CHARS = 4 * 1024;
 
 const logger = new Logger('RemoteExecuteTools');
 
-/** The page after a browser command, for the user's Browser panel. */
-export interface BrowserScreenshotEvent {
-  toolCallId: string;
-  command: string;
-  /** Base64 JPEG */
-  image: string;
-  /** The browser session (`b-<id>`) the command ran in */
-  browserSessionId?: string;
-  /** The subagent that ran the command; unset for the main agent */
-  subagent?: { id: string; name: string };
-}
-
-/**
- * The browser session a command ran in: the one it names with `-s`, or the
- * one `browser open` started (the first line of its output).
- */
-export function browserSessionOf(
-  command: string,
-  stdout: string,
-): string | undefined {
-  return (
-    /(?:^|\s)-s\s+(b-[0-9a-f]{32})(?=\s|$)/.exec(command)?.[1] ??
-    /^session: (b-[0-9a-f]{32})\r?$/m.exec(stdout)?.[1]
-  );
-}
-
 const inputSchema = z.object({
   command: z.string().min(1).describe('Shell command to execute'),
+});
+
+/** The result of a command that did not run: refused, or not checked for a repeat */
+const refusal = (
+  id: string,
+  command: string,
+  error: string,
+  policy?: ToolPolicy,
+) => ({
+  id,
+  command,
+  stdout: '',
+  stderr: '',
+  exitCode: null,
+  error,
+  timedOut: false,
+  ...(policy ? { policy } : {}),
 });
 
 @Injectable()
@@ -71,8 +63,9 @@ export class RemoteExecuteTools {
   @AgentFunction({
     name: 'execute_remote_command',
     description: [
-      "Run a shell command on this conversation's worker: built-in tools (display_available_tools type=built_in, called by name) and OS utilities such as dig, curl, ping, whois.",
-      'Connector tools (type=connector) do not run here: use run_tool_connector for them.',
+      "Run a shell command on this conversation's worker: OS utilities such as dig, curl, ping and whois.",
+      'There is no browser command: drive a page with the browser_* tools (browser_navigate, browser_snapshot, ...) when this run has them. The screenshot connector runs only in scan jobs and cannot be called here.',
+      'Connector tools (type=connector, such as subfinder, httpx and naabu) do not run here: use run_tool_connector for them (screenshot is a connector too, but scan jobs only, see above).',
       'Params: command (required shell command string).',
       'Output: stdout (first 8KB), stderr, exitCode, error, timedOut, truncated, totalLines.',
       'The full stdout (not stderr) is kept for 1 hour under runId: when truncated is true read it with read_tool_output(runId), filtering with pattern. Cite runId in propose_vulnerability evidence.',
@@ -88,23 +81,47 @@ export class RemoteExecuteTools {
     networkEgress: true,
   })
   async executeRemoteCommand(
+    input: z.infer<typeof inputSchema>,
+    ctx: AgentFunctionContext,
+  ) {
+    // A retried call (same tool call id) gets the stored result, never a second
+    // run. Fail closed: with Redis down nobody can tell, so the command waits.
+    // A refusal is not kept (the same id may be retried after it); anything
+    // after the push is, since the command may have run.
+    let pushed = false;
+    const outcome = await runOncePerToolCall(
+      this.redisService,
+      {
+        conversationId: ctx.conversationId,
+        toolCallId: ctx.toolCallId,
+        fingerprint: JSON.stringify(input),
+        scope: ctx.subagentId,
+        // Once pushed the command may have run, whatever fails after it
+        keepOnError: () => pushed,
+        store: () => pushed,
+      },
+      () =>
+        this.runCommand(input, ctx, () => {
+          pushed = true;
+        }),
+    );
+    if (outcome.kind === 'refused') {
+      return refusal(randomUUID(), input.command, outcome.message);
+    }
+    return outcome.result;
+  }
+
+  private async runCommand(
     { command }: z.infer<typeof inputSchema>,
     ctx: AgentFunctionContext,
+    onPush: () => void,
   ) {
     const { toolCallId, workspaceId, approval, emitter } = ctx;
     const conversationId = ctx.conversationId ?? '';
     const sessionId = randomUUID();
 
-    const refused = (error: string, policy?: ToolPolicy) => ({
-      id: sessionId,
-      command,
-      stdout: '',
-      stderr: '',
-      exitCode: null,
-      error,
-      timedOut: false,
-      ...(policy ? { policy } : {}),
-    });
+    const refused = (error: string, policy?: ToolPolicy) =>
+      refusal(sessionId, command, error, policy);
     // Built-in deny list, workspace rules and scope, in every mode
     const verdict = await this.guard.evaluate({
       tool: 'execute_remote_command',
@@ -148,7 +165,9 @@ export class RemoteExecuteTools {
     const interceptTls = httpLogWriter
       ? await this.interceptTlsFor(workspaceId)
       : false;
-    const { image, ...result } = await this.remoteExecuteService.waitForResult(
+    onPush();
+    const { image: staleImage, ...result } =
+      await this.remoteExecuteService.waitForResult(
       command,
       sessionId,
       conversationId,
@@ -161,16 +180,10 @@ export class RemoteExecuteTools {
       httpLogWriter,
       { interceptTls },
     );
-    // A browser command comes back with the page as a JPEG: a live view
-    // for the user's Browser panel, never stored nor shown to the model
-    if (image) {
-      const browserSessionId = browserSessionOf(command, result.stdout);
-      emitter?.emit('browser-screenshot', {
-        toolCallId,
-        command,
-        image,
-        ...(browserSessionId ? { browserSessionId } : {}),
-      } satisfies BrowserScreenshotEvent);
+    // An older worker may still answer a `browser` line with a page image:
+    // images never reach the model
+    if (staleImage) {
+      logger.debug(`Dropped the image a worker sent with command ${sessionId}`);
     }
     // The live terminal already streamed everything; the model gets the
     // first page, since the result is resent on every later step

@@ -1,6 +1,5 @@
 import { JobPriority, WorkerType } from '@/common/enums/enum';
 import { JobDataResultType } from '@/common/types/app.types';
-import { ApiKey } from '@/modules/apikeys/entities/apikey.entity';
 import { AssetTag } from '@/modules/assets/entities/asset-tags.entity';
 import { Job } from '@/modules/jobs-registry/entities/job.entity';
 import { ToolProvider } from '@/modules/providers/entities/provider.entity';
@@ -13,10 +12,8 @@ import {
   Column,
   Entity,
   Generated,
-  JoinColumn,
   ManyToOne,
   OneToMany,
-  OneToOne,
   PrimaryColumn,
   Relation,
   Unique,
@@ -59,8 +56,8 @@ export class Tool {
   @ApiProperty()
   @IsOptional()
   @IsString()
-  @Column({ nullable: true })
-  command?: string;
+  @Column({ type: 'varchar', nullable: true })
+  command?: string | null;
 
   @OneToMany(() => WorkspaceTool, (workspaceTool) => workspaceTool.tool)
   workspaceTools?: Relation<WorkspaceTool[]>;
@@ -133,10 +130,6 @@ export class Tool {
   })
   provider?: Relation<ToolProvider>;
 
-  @OneToOne(() => ApiKey)
-  @JoinColumn({ name: 'apiKeyId', referencedColumnName: 'id' })
-  apiKey?: Relation<ApiKey>;
-
   @OneToMany(() => WorkerInstance, (workerInstance) => workerInstance.tool)
   workers?: Relation<WorkerInstance[]>;
 
@@ -155,4 +148,15 @@ export class Tool {
   /** From the connector manifest: the AI agent exposes this tool as a callable tool. */
   @ApiProperty({ required: false })
   agentTool?: boolean;
+
+  /**
+   * From the connector manifest `name` (e.g. "Obscura browser"). `name` stays the
+   * slug, which jobs and workflows reference; clients show this when present.
+   */
+  @ApiProperty({ required: false })
+  displayName?: string;
+
+  /** From the connector manifest: installed in every workspace and cannot be uninstalled. */
+  @ApiProperty({ required: false })
+  preinstalled?: boolean;
 }

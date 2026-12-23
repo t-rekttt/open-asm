@@ -1,4 +1,6 @@
 import { AgentApprovalsController } from './agent-approvals.controller';
+import { AgentExplorationController } from './agent-exploration.controller';
+import { ExplorationApiService } from './exploration/exploration-api.service';
 import { AgentCustomizationController } from './agent-customization.controller';
 import { AgentMcpConfigsController } from './agent-mcp-configs.controller';
 import { AgentModelsController } from './agent-models.controller';
@@ -6,7 +8,16 @@ import { AgentSettingsController } from './agent-settings.controller';
 import { ContextCompactionService } from './context-compaction.service';
 import { ConversationTitleService } from './conversation-title.service';
 import { LlmConfigResolver } from './llm-config.resolver';
-import { ActiveRunRegistry } from './active-run.registry';
+import { ExplorationAssignment } from './exploration/exploration-assignment';
+import { ExplorationCoverageService } from './exploration/exploration-coverage.service';
+import { SubagentResultRecorder } from './exploration/subagent-result.recorder';
+import { ConversationTodosService } from './conversation-todos.service';
+import { ExplorationUpdateNotifier } from './exploration/exploration-update.notifier';
+import { ExplorationTaskFinisher } from './exploration/task-finisher';
+import { AgentExplorationModule } from '@/modules/agent-exploration/agent-exploration.module';
+import { RedisRunControl } from './run-control/redis-run-control';
+import { OperatorQuestionsService } from './run-control/operator-questions';
+import { RunControl } from './run-control/run-control';
 import { ArtifactsModule } from '@/modules/artifacts/artifacts.module';
 import { AttackSurfaceQueryModule } from '@/modules/attack-surface-query/attack-surface-query.module';
 import { ConnectorsModule } from '@/modules/connectors/connectors.module';
@@ -36,6 +47,7 @@ import { AgentsWorkflowService, SubmitResultTools } from './agents.workflow';
 import { AgentsUsageService } from './agents.usage';
 import { AgentsService } from './agents.service';
 import { AGENT_TOOL_CLASSES, AgentTool } from './agents.tools';
+import { BrowserTools } from './tools/browser.tools';
 import { validateAgentFunctions } from './tools/agent-function';
 import { AgentsMcpService } from './agents.mcp';
 import { AgentsSkillsService } from './agents.skills';
@@ -110,6 +122,7 @@ export const AGENT_FUNCTION_HOSTS = [
     ToolsModule,
     JobsRegistryModule,
     WorkspaceProxiesModule,
+    AgentExplorationModule,
   ],
   controllers: [
     AgentsController,
@@ -120,11 +133,13 @@ export const AGENT_FUNCTION_HOSTS = [
     AgentCustomizationController,
     AgentHttpLogGrpcController,
     AgentHttpRequestsController,
+    AgentExplorationController,
   ],
   providers: [
     AgentsService,
     AgentsCompletionsService,
-    ActiveRunRegistry,
+    { provide: RunControl, useClass: RedisRunControl },
+    OperatorQuestionsService,
     LlmConfigResolver,
     ConversationTitleService,
     ContextCompactionService,
@@ -145,6 +160,14 @@ export const AGENT_FUNCTION_HOSTS = [
     AgentHttpIngestService,
     AgentHttpRequestsService,
     AgentHttpRequestRetentionCron,
+    ExplorationAssignment,
+    SubagentResultRecorder,
+    ExplorationCoverageService,
+    ConversationTodosService,
+    ExplorationUpdateNotifier,
+    ExplorationApiService,
+    ExplorationTaskFinisher,
+    BrowserTools,
     ...AGENT_TOOL_CLASSES,
   ],
   exports: [

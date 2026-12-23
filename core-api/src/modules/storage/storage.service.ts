@@ -1,4 +1,3 @@
-import { guardedFetch } from '@/common/http/guarded-fetch';
 import {
   CreateBucketCommand,
   DeleteObjectCommand,
@@ -33,7 +32,6 @@ import {
   parseStorageConfig,
   StorageConfig,
 } from './storage.config';
-import { isInvalidInput, isNotFound } from '@/common/errors/error-checks';
 import { ForbiddenError, InvalidInputError, NotFoundError } from '@/common/errors/domain.errors';
 
 type BucketAccess =
@@ -668,7 +666,10 @@ export class StorageService implements OnModuleInit {
       };
     }
 
-    const contentType = this.deriveContentTypeFromKey(key);
+    // Screenshot keys end in `.png` whatever the bytes (JPEG today); their
+    // stored Content-Type, set from the bytes at upload, is the right one.
+    const contentType =
+      bucket === 'screenshot' ? undefined : this.deriveContentTypeFromKey(key);
     return this.getPresignedDownloadUrl({
       bucket,
       key,
@@ -967,50 +968,6 @@ export class StorageService implements OnModuleInit {
         error instanceof Error ? error.message : 'Unknown error occurred';
       throw new InternalServerErrorException(
         `Failed to delete file: ${errorMessage}`,
-      );
-    }
-  }
-
-  public async forwardImage(
-    url: string,
-  ): Promise<{ buffer: Buffer; contentType: string }> {
-    try {
-      new URL(url);
-    } catch (err) {
-      Logger.error(err);
-      throw new InvalidInputError('Invalid URL format');
-    }
-
-    try {
-      const response = await guardedFetch(url, undefined, {
-        allowPrivate: [],
-      });
-
-      if (!response.ok) {
-        throw new NotFoundError('Image not found at the provided URL');
-      }
-
-      const contentType = response.headers.get('content-type');
-      if (!contentType || !contentType.startsWith('image/')) {
-        throw new InvalidInputError(
-          'The provided URL does not point to an image',
-        );
-      }
-
-      const arrayBuffer = await response.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-
-      return { buffer, contentType };
-    } catch (error) {
-      if (
-        isInvalidInput(error) ||
-        isNotFound(error)
-      ) {
-        throw error;
-      }
-
-      throw new InvalidInputError(
-        'Failed to fetch image from the provided URL',
       );
     }
   }

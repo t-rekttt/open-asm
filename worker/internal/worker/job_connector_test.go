@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -188,9 +190,9 @@ func TestHandleConnectorResultNonVulnCategoryKeepsPerChunkRawPath(t *testing.T) 
 	proxy := connector.NewProxy()
 	events := make(chan TuiEvent, 64)
 
-	execID := "exec-sub-1"
+	execID := "exec-raw-1"
 	bridgeMu.Lock()
-	bridge[execID] = &bridgeEntry{jobID: "job-sub-1", category: "subdomains", release: func() {}}
+	bridge[execID] = &bridgeEntry{jobID: "job-raw-1", category: "custom_category", release: func() {}}
 	bridgeMu.Unlock()
 	resultCh := make(chan connector.ResultMsg, 4)
 	proxy.Register(execID, resultCh)
@@ -705,5 +707,442 @@ func TestSeverityFromString(t *testing.T) {
 		if got := severityFromString(c.in); got != c.want {
 			t.Errorf("severityFromString(%q) = %v, want %v", c.in, got, c.want)
 		}
+	}
+}
+
+// runDataCategory drives one connector execution of the given category through
+// handleConnectorResult: each chunk is delivered as Findings carrying Data,
+// then a clean Done. It returns what Core received.
+func runDataCategory(t *testing.T, category string, chunks [][]string, mask *security.SecretMasker) []capturedResult {
+	t.Helper()
+	resetWorkerGlobals()
+
+	client, jobsSrv, _ := newWorkerTestSetup(t)
+	proxy := connector.NewProxy()
+	events := make(chan TuiEvent, 64)
+
+	execID := "exec-" + category
+	bridgeMu.Lock()
+	bridge[execID] = &bridgeEntry{jobID: "job-" + category, category: category, release: func() {}, mask: mask}
+	bridgeMu.Unlock()
+	resultCh := make(chan connector.ResultMsg, 8)
+	proxy.Register(execID, resultCh)
+
+	done := make(chan struct{})
+	go func() {
+		handleConnectorResult(context.Background(), execID, client, events, proxy, resultCh, time.Now(), time.Minute, nil, nil)
+		close(done)
+	}()
+	for _, chunk := range chunks {
+		var findings []*connectorpb.Finding
+		for _, d := range chunk {
+			findings = append(findings, &connectorpb.Finding{Name: "x", Data: d})
+		}
+		proxy.ForwardResult(execID, nil, findings)
+	}
+	proxy.MarkDone(execID)
+	proxy.OnConnectorDown(execID)
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timeout waiting for handleConnectorResult")
+	}
+	return jobsSrv.getResults()
+}
+
+// Three chunks of subdomain findings: ONE submission, raw = JSON array of every
+// Data item verbatim, in order.
+func TestHandleConnectorResultAggregatesSubdomainData(t *testing.T) {
+	results := runDataCategory(t, "subdomains", [][]string{
+		{`{"value":"a.example.com","dnsRecords":{"A":["1.1.1.1"]}}`},
+		{`{"value":"b.example.com"}`, ""},
+		{`{"value":"c.example.com","dnsRecords":{"CNAME":["x."]}}`},
+	}, nil)
+	if len(results) != 1 {
+		t.Fatalf("expected exactly 1 submission, got %d", len(results))
+	}
+	want := `[{"value":"a.example.com","dnsRecords":{"A":["1.1.1.1"]}},{"value":"b.example.com"},{"value":"c.example.com","dnsRecords":{"CNAME":["x."]}}]`
+	if results[0].isError || results[0].raw != want {
+		t.Fatalf("got isError=%t raw=%s, want %s", results[0].isError, results[0].raw, want)
+	}
+	var parsed []map[string]any
+	if err := json.Unmarshal([]byte(results[0].raw), &parsed); err != nil || len(parsed) != 3 {
+		t.Fatalf("raw is not a 3-item JSON array: %v %s", err, results[0].raw)
+	}
+}
+
+func TestHandleConnectorResultAggregatesHttpProbeData(t *testing.T) {
+	results := runDataCategory(t, "http_probe", [][]string{
+		{`{"url":"https://a.example.com","status_code":200}`},
+		{`{"url":"https://b.example.com","status_code":404}`},
+	}, nil)
+	if len(results) != 1 || results[0].isError {
+		t.Fatalf("expected 1 successful submission, got %+v", results)
+	}
+	want := `[{"url":"https://a.example.com","status_code":200},{"url":"https://b.example.com","status_code":404}]`
+	if results[0].raw != want {
+		t.Fatalf("raw = %s, want %s", results[0].raw, want)
+	}
+}
+
+func withMaxDataRawBytes(t *testing.T, n int) {
+	t.Helper()
+	prev := maxDataRawBytes
+	maxDataRawBytes = n
+	t.Cleanup(func() { maxDataRawBytes = prev })
+}
+
+// A structured result core would refuse fails the job instead of being held
+// in memory and sent anyway.
+func TestHandleConnectorResultDataOverLimitFailsJob(t *testing.T) {
+	withMaxDataRawBytes(t, 1<<20)
+	item := `{"value":"` + strings.Repeat("a", 400<<10) + `"}`
+	results := runDataCategory(t, "subdomains", [][]string{{item, item}, {item}}, nil)
+	if len(results) != 1 || !results[0].isError {
+		t.Fatalf("want one error submission, got %d results", len(results))
+	}
+	if !strings.Contains(results[0].raw, "structured connector result exceeds 1 MiB") {
+		t.Fatalf("unexpected error raw: %.200s", results[0].raw)
+	}
+}
+
+// An array exactly at the limit still goes through.
+func TestHandleConnectorResultDataAtLimitIsSubmitted(t *testing.T) {
+	want := `[{"value":"a.example.com"},{"value":"b.example.com"}]`
+	withMaxDataRawBytes(t, len(want))
+	results := runDataCategory(t, "subdomains", [][]string{{`{"value":"a.example.com"}`, `{"value":"b.example.com"}`}}, nil)
+	if len(results) != 1 || results[0].isError || results[0].raw != want {
+		t.Fatalf("want one submission of %s, got %+v", want, results)
+	}
+}
+
+// Zero findings on a clean Done: one submission of "[]", not an error.
+func TestHandleConnectorResultEmptyDataCategorySubmitsEmptyArray(t *testing.T) {
+	for _, category := range []string{"subdomains", "http_probe"} {
+		results := runDataCategory(t, category, nil, nil)
+		if len(results) != 1 || results[0].isError || results[0].raw != "[]" {
+			t.Fatalf("%s: want one non-error submission of [], got %+v", category, results)
+		}
+	}
+}
+
+func TestHandleConnectorResultMasksDataItems(t *testing.T) {
+	mask := security.NewSecretMasker(map[string]any{"apiKey": "sekret-key-1"}, nil)
+	results := runDataCategory(t, "http_probe", [][]string{{`{"url":"https://a.example.com/?k=sekret-key-1"}`}}, mask)
+	if len(results) != 1 || strings.Contains(results[0].raw, "sekret-key-1") || !strings.Contains(results[0].raw, "***") {
+		t.Fatalf("secret must be masked in raw, got %+v", results)
+	}
+}
+
+// A malformed Data item is dropped; the valid ones still arrive.
+func TestHandleConnectorResultDropsMalformedDataItem(t *testing.T) {
+	results := runDataCategory(t, "subdomains", [][]string{
+		{`{"value":"a.example.com"}`, `{"value":`},
+		{`not json`, `{"value":"b.example.com"}`},
+	}, nil)
+	want := `[{"value":"a.example.com"},{"value":"b.example.com"}]`
+	if len(results) != 1 || results[0].isError || results[0].raw != want {
+		t.Fatalf("want one submission of %s, got %+v", want, results)
+	}
+}
+
+// Masking can break the array (the secret spans JSON syntax): items that stay
+// valid when masked one by one are still delivered, the broken one is dropped.
+func TestDataItemsRawFallsBackToPerItemMasking(t *testing.T) {
+	mask := security.NewSecretMasker(map[string]any{"apiKey": `secret-value"}`}, nil)
+	items := []json.RawMessage{json.RawMessage(`{"k":"secret-value"}`), json.RawMessage(`{"k":"other"}`)}
+	raw, dropped := dataItemsRaw(items, mask)
+	if raw != `[{"k":"other"}]` || dropped != 1 {
+		t.Fatalf("raw=%s dropped=%d, want [{\"k\":\"other\"}] 1", raw, dropped)
+	}
+}
+
+// Items arrive, then the connector goes down without Done: the platform stop
+// is delivered as ONE successful submission with the array so far.
+func TestHandleConnectorResultDataCategoryPartialDrain(t *testing.T) {
+	resetWorkerGlobals()
+	client, jobsSrv, _ := newWorkerTestSetup(t)
+	proxy := connector.NewProxy()
+
+	execID := "exec-sub-partial"
+	bridgeMu.Lock()
+	bridge[execID] = &bridgeEntry{jobID: "job-sub-partial", category: "subdomains", release: func() {}}
+	bridgeMu.Unlock()
+	resultCh := make(chan connector.ResultMsg, 4)
+	proxy.Register(execID, resultCh)
+
+	done := make(chan struct{})
+	go func() {
+		handleConnectorResult(context.Background(), execID, client, make(chan TuiEvent, 64), proxy, resultCh, time.Now(), time.Minute, nil, nil)
+		close(done)
+	}()
+	proxy.ForwardResult(execID, nil, []*connectorpb.Finding{{Name: "x", Data: `{"value":"a.example.com"}`}, {Name: "y", Data: `{"value":"b.example.com"}`}})
+	proxy.OnConnectorDown(execID) // no MarkDone
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timeout waiting for handleConnectorResult")
+	}
+	results := jobsSrv.getResults()
+	want := `[{"value":"a.example.com"},{"value":"b.example.com"}]`
+	if len(results) != 1 || results[0].isError || results[0].raw != want {
+		t.Fatalf("want one non-error submission of %s, got %+v", want, results)
+	}
+}
+
+// The per-execution token is the proxy password in the container's env; a tool
+// that echoes it must not carry it back to core.
+func TestJobMaskerHidesExecutionToken(t *testing.T) {
+	mgr := execution.NewManager(runtime.NewFakeRuntime(), 0)
+	spec := execution.JobSpec{Tool: "httpx", Image: "img:x"}
+	execID, err := mgr.Submit(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("mgr.Submit: %v", err)
+	}
+	token, ok := mgr.ExecToken(execID)
+	if !ok || token == "" {
+		t.Fatal("no execution token")
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("oasm:" + token))
+
+	got := jobMasker(mgr, execID, spec, nil).Mask("dial socks5://oasm:" + token + "@w:26277 auth " + basic)
+	if strings.Contains(got, token) || strings.Contains(got, basic) {
+		t.Fatalf("token leaked: %q", got)
+	}
+}
+
+// A reused warm container keeps the proxy env of the execution that created
+// it, so its output carries the creator's token, not the adopter's.
+func TestJobMaskerHidesReusedContainerCreatorToken(t *testing.T) {
+	mgr := execution.NewManager(runtime.NewFakeRuntime(), 0)
+	mgr.SetPool(execution.NewPoolManager(time.Minute, 4, 1))
+	ctx := context.Background()
+	spec := execution.JobSpec{Tool: "httpx", Image: "img:x"}
+	creator, err := mgr.Submit(ctx, spec)
+	if err != nil {
+		t.Fatalf("submit creator: %v", err)
+	}
+	creatorToken, ok := mgr.ExecToken(creator)
+	if !ok || creatorToken == "" {
+		t.Fatal("no creator token")
+	}
+	if err := mgr.Release(ctx, creator); err != nil {
+		t.Fatalf("release creator: %v", err)
+	}
+	reuser, err := mgr.Submit(ctx, spec)
+	if err != nil {
+		t.Fatalf("submit reuser: %v", err)
+	}
+	if tok, _ := mgr.ExecToken(reuser); tok == creatorToken {
+		t.Fatal("test needs distinct tokens per execution")
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("oasm:" + creatorToken))
+
+	got := jobMasker(mgr, reuser, spec, nil).Mask("HTTPS_PROXY=http://oasm:" + creatorToken + "@w:26277 auth " + basic)
+	if strings.Contains(got, creatorToken) || strings.Contains(got, basic) {
+		t.Fatalf("creator token leaked: %q", got)
+	}
+}
+
+// runRawChunks drives one connector execution of the given category with each
+// chunk delivered as Result.data (no findings), then a clean Done when done is
+// true. It returns what Core received.
+func runRawChunks(t *testing.T, category string, chunks []string, mask *security.SecretMasker, done bool) []capturedResult {
+	t.Helper()
+	raw := make([]rawChunk, len(chunks))
+	for i, c := range chunks {
+		raw[i] = rawChunk{data: c}
+	}
+	return runChunks(t, category, raw, mask, done, make(chan TuiEvent, 64))
+}
+
+type rawChunk struct {
+	data     string
+	findings []*connectorpb.Finding
+}
+
+// runChunks is runRawChunks with findings per chunk and the caller's event
+// channel, so a test can read what was logged.
+func runChunks(t *testing.T, category string, chunks []rawChunk, mask *security.SecretMasker, done bool, events chan TuiEvent) []capturedResult {
+	t.Helper()
+	resetWorkerGlobals()
+
+	client, jobsSrv, _ := newWorkerTestSetup(t)
+	proxy := connector.NewProxy()
+
+	execID := "exec-raw-" + category
+	bridgeMu.Lock()
+	bridge[execID] = &bridgeEntry{jobID: "job-raw-" + category, category: category, release: func() {}, mask: mask}
+	bridgeMu.Unlock()
+	resultCh := make(chan connector.ResultMsg, 8)
+	proxy.Register(execID, resultCh)
+
+	finished := make(chan struct{})
+	go func() {
+		handleConnectorResult(context.Background(), execID, client, events, proxy, resultCh, time.Now(), time.Minute, nil, nil)
+		close(finished)
+	}()
+	for _, c := range chunks {
+		proxy.ForwardResult(execID, []byte(c.data), c.findings)
+	}
+	if done {
+		proxy.MarkDone(execID)
+	}
+	proxy.OnConnectorDown(execID)
+
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timeout waiting for handleConnectorResult")
+	}
+	return jobsSrv.getResults()
+}
+
+func withMaxSingleDataBytes(t *testing.T, n int) {
+	t.Helper()
+	prev := maxSingleDataBytes
+	maxSingleDataBytes = n
+	t.Cleanup(func() { maxSingleDataBytes = prev })
+}
+
+// A screenshot connector that streams more than one chunk reaches Core once,
+// at Done, with the last non-empty data, masked.
+func TestConnectorScreenshotForwardedOnce(t *testing.T) {
+	mask := security.NewSecretMasker(map[string]any{"apiKey": "sekret-key-1"}, nil)
+	first := `{"screenshot":"AAAA","url":"https://a.example.com"}`
+	last := `{"screenshot":"BBBB","url":"https://a.example.com/?k=sekret-key-1"}`
+	results := runRawChunks(t, "screenshot", []string{first, last, ""}, mask, true)
+	if len(results) != 1 {
+		t.Fatalf("want exactly 1 submission, got %d: %+v", len(results), results)
+	}
+	want := `{"screenshot":"BBBB","url":"https://a.example.com/?k=***"}`
+	if results[0].isError || results[0].raw != want {
+		t.Fatalf("got isError=%t raw=%s, want %s", results[0].isError, results[0].raw, want)
+	}
+}
+
+// A short job secret (a 4-character upstream proxy username) occurs in base64
+// by chance: masking the screenshot field would put "***" into the image,
+// which core decodes without complaint into a corrupt JPEG. Only the other
+// string fields are masked.
+func TestConnectorScreenshotMaskSparesBase64(t *testing.T) {
+	mask := security.NewSecretMasker(nil, nil, "AAAB")
+	data := `{"screenshot":"/9j/AAAB4QAAAAB","url":"https://AAAB.example.com/"}`
+	results := runRawChunks(t, "screenshot", []string{data}, mask, true)
+	want := `{"screenshot":"/9j/AAAB4QAAAAB","url":"https://***.example.com/"}`
+	if len(results) != 1 || results[0].isError || results[0].raw != want {
+		t.Fatalf("want one submission of %s, got %+v", want, results)
+	}
+}
+
+// A payload that is not a JSON object has no field to spare: it is masked
+// whole, as before.
+func TestConnectorScreenshotMaskNonObjectWhole(t *testing.T) {
+	mask := security.NewSecretMasker(nil, nil, "AAAB")
+	results := runRawChunks(t, "screenshot", []string{`"xAAABx"`}, mask, true)
+	if len(results) != 1 || results[0].raw != `"x***x"` {
+		t.Fatalf("got %+v", results)
+	}
+}
+
+// No data at all on a clean Done keeps today's single empty submission.
+func TestConnectorScreenshotNoDataSubmitsEmptyOnce(t *testing.T) {
+	results := runRawChunks(t, "screenshot", []string{"", ""}, nil, true)
+	if len(results) != 1 || results[0].isError || results[0].raw != "" {
+		t.Fatalf("want one non-error empty submission, got %+v", results)
+	}
+}
+
+// A screenshot the connector delivered before the platform stopped it is
+// still forwarded, as a success.
+func TestConnectorScreenshotPartialDrainKeepsData(t *testing.T) {
+	data := `{"screenshot":"AAAA","url":"https://a.example.com"}`
+	results := runRawChunks(t, "screenshot", []string{data}, nil, false)
+	if len(results) != 1 || results[0].isError || results[0].raw != data {
+		t.Fatalf("want one non-error submission of %s, got %+v", data, results)
+	}
+}
+
+// The connector SDK sends results as findings only (sdk/runtime Result{Findings})
+// and the Obscura screenshot connector puts its {"screenshot","url"} object in
+// Finding.Data: with no Result.data the last finding with JSON data is the
+// payload. The others are dropped and counted in the log.
+func TestConnectorScreenshotFromFindingData(t *testing.T) {
+	events := make(chan TuiEvent, 64)
+	mask := security.NewSecretMasker(map[string]any{"apiKey": "sekret-key-1"}, nil)
+	first := `{"screenshot":"AAAA","url":"https://a.example.com"}`
+	last := `{"screenshot":"BBBB","url":"https://a.example.com/?k=sekret-key-1"}`
+	results := runChunks(t, "screenshot", []rawChunk{
+		{findings: []*connectorpb.Finding{{Data: first}}},
+		{findings: []*connectorpb.Finding{{Data: last}, {Data: "not json"}, {Data: ""}}},
+		{},
+	}, mask, true, events)
+	want := `{"screenshot":"BBBB","url":"https://a.example.com/?k=***"}`
+	if len(results) != 1 || results[0].isError || results[0].raw != want {
+		t.Fatalf("want one non-error submission of %s, got %+v", want, results)
+	}
+	var warned bool
+	for len(events) > 0 {
+		if e := <-events; strings.Contains(e.Message, "dropped 2 screenshot finding(s)") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatal("the two unused findings were not logged as dropped")
+	}
+}
+
+// A screenshot in Finding.Data has the same size cap as one in Result.data.
+func TestConnectorScreenshotFindingTooLargeFails(t *testing.T) {
+	withMaxSingleDataBytes(t, 1<<20)
+	big := `{"screenshot":"` + strings.Repeat("A", 1<<20) + `","url":"https://a.example.com"}`
+	results := runChunks(t, "screenshot", []rawChunk{{findings: []*connectorpb.Finding{{Data: big}}}}, nil, true, make(chan TuiEvent, 64))
+	if len(results) != 1 || !results[0].isError {
+		t.Fatalf("want one error submission, got %d results", len(results))
+	}
+	if !strings.Contains(results[0].raw, "screenshot connector result exceeds 1 MiB") {
+		t.Fatalf("unexpected error raw: %.200s", results[0].raw)
+	}
+}
+
+// Result.data, when a connector sends it, wins over findings in the same
+// chunk; the findings are dropped and counted (never their content) in the
+// log.
+func TestConnectorScreenshotDataWinsOverFindings(t *testing.T) {
+	events := make(chan TuiEvent, 64)
+	data := `{"screenshot":"AAAA","url":"https://a.example.com"}`
+	results := runChunks(t, "screenshot", []rawChunk{{
+		data:     data,
+		findings: []*connectorpb.Finding{{Data: `{"screenshot":"do-not-log","url":"u"}`}, {Data: `{}`}},
+	}}, nil, true, events)
+	if len(results) != 1 || results[0].isError || results[0].raw != data {
+		t.Fatalf("want one non-error submission of %s, got %+v", data, results)
+	}
+	var warned bool
+	for len(events) > 0 {
+		e := <-events
+		if strings.Contains(e.Message, "do-not-log") {
+			t.Fatalf("finding content logged: %q", e.Message)
+		}
+		if strings.Contains(e.Message, "dropped 2 screenshot finding(s)") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatal("dropped findings were not logged")
+	}
+}
+
+func TestConnectorScreenshotTooLargeFails(t *testing.T) {
+	withMaxSingleDataBytes(t, 1<<20)
+	big := `{"screenshot":"` + strings.Repeat("A", 1<<20) + `","url":"https://a.example.com"}`
+	results := runRawChunks(t, "screenshot", []string{big}, nil, true)
+	if len(results) != 1 || !results[0].isError {
+		t.Fatalf("want one error submission, got %d results", len(results))
+	}
+	if !strings.Contains(results[0].raw, "screenshot connector result exceeds 1 MiB") {
+		t.Fatalf("unexpected error raw: %.200s", results[0].raw)
 	}
 }

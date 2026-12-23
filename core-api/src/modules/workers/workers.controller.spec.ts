@@ -30,6 +30,9 @@ describe('WorkersController workspace permission guards', () => {
   const cases: Array<[string, string, string[]]> = [
     ['getWorkers', 'GET /', ['worker.read']],
     ['removeWorker', 'DELETE /:id', ['worker.write']],
+    ['createJoinKey', 'POST /join-keys', ['worker.write']],
+    ['rotateJoinKey', 'POST /join-keys/:id/rotate', ['worker.write']],
+    ['revokeJoinKey', 'DELETE /join-keys/:id', ['worker.write']],
   ];
 
   it.each(cases)('%s (%s) requires %j', (method, route, keys) => {
@@ -287,6 +290,7 @@ describe('WorkersController remote execute', () => {
       workersService as never,
       {} as never,
       { publish: jest.fn().mockResolvedValue(1) } as never,
+      {} as never,
     );
     const workerContext = {
       getWorker: jest.fn((token: string) => workers[token]),
@@ -385,6 +389,7 @@ describe('WorkersController.grpcJoin', () => {
   const join = async (peer: string, forwardedFor?: string) => {
     const workersService = {
       join: jest.fn().mockResolvedValue({ id: 'w-1', token: 't-1' }),
+      preinstalledConnectorImages: jest.fn().mockReturnValue([]),
     };
     const controller = new WorkersController(
       workersService as never,
@@ -428,6 +433,7 @@ describe('WorkersController.grpcJoin', () => {
     // Given
     const workersService = {
       join: jest.fn().mockResolvedValue({ id: 'w-1', token: 't-1' }),
+      preinstalledConnectorImages: jest.fn().mockReturnValue([]),
     };
     const controller = new WorkersController(
       workersService as never,
@@ -454,6 +460,7 @@ describe('WorkersController.grpcJoin', () => {
   it('passes the reported upstream proxy capability to the join', async () => {
     const workersService = {
       join: jest.fn().mockResolvedValue({ id: 'w-1', token: 't-1' }),
+      preinstalledConnectorImages: jest.fn().mockReturnValue([]),
     };
     const controller = new WorkersController(
       workersService as never,
@@ -465,15 +472,45 @@ describe('WorkersController.grpcJoin', () => {
     );
 
     await controller.grpcJoin(
-      { apiKey: 'key', upstreamProxy: true },
+      {
+        apiKey: 'key',
+        upstreamProxy: true,
+        structuredConnectorData: true,
+        singleDataFromFindings: true,
+        obscuraBrowser: true,
+      },
       new Metadata(),
       { getPeer: () => '203.0.113.7:1' },
     );
 
     expect(workersService.join).toHaveBeenCalledWith(
-      expect.objectContaining({ upstreamProxy: true }),
+      expect.objectContaining({
+        upstreamProxy: true,
+        structuredConnectorData: true,
+        singleDataFromFindings: true,
+        obscuraBrowser: true,
+      }),
       expect.anything(),
     );
+  });
+  it('hands the worker the preinstalled connector images to pre-pull', async () => {
+    const images = ['mirror.example.com/oasm/connector-httpx:1.7.1'];
+    const workersService = {
+      join: jest.fn().mockResolvedValue({ id: 'w-1', token: 't-1' }),
+      preinstalledConnectorImages: jest.fn().mockReturnValue(images),
+    };
+    const controller = new WorkersController(
+      workersService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      controller.grpcJoin({ apiKey: 'key' }, new Metadata(), { getPeer: () => '203.0.113.7:1' }),
+    ).resolves.toEqual({ workerId: 'w-1', workerToken: 't-1', preinstalledImages: images });
   });
 });
 
@@ -495,6 +532,64 @@ describe('WorkersController.join (HTTP)', () => {
 
     const [dto] = workersService.join.mock.calls[0] as [{ upstreamProxy?: boolean }];
     expect(dto.upstreamProxy).toBeUndefined();
+  });
+
+  // The capability is a promise about the gRPC worker's result format.
+  it('never takes the structured connector data capability from an HTTP join', async () => {
+    const workersService = {
+      join: jest.fn().mockResolvedValue({ id: 'w-1', token: 't-1' }),
+    };
+    const controller = new WorkersController(
+      workersService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    await controller.join({ apiKey: 'key', structuredConnectorData: true });
+
+    const [dto] = workersService.join.mock.calls[0] as [{ structuredConnectorData?: boolean }];
+    expect(dto.structuredConnectorData).toBeUndefined();
+  });
+
+  it('never takes the single data from findings capability from an HTTP join', async () => {
+    const workersService = {
+      join: jest.fn().mockResolvedValue({ id: 'w-1', token: 't-1' }),
+    };
+    const controller = new WorkersController(
+      workersService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    await controller.join({ apiKey: 'key', singleDataFromFindings: true });
+
+    const [dto] = workersService.join.mock.calls[0] as [{ singleDataFromFindings?: boolean }];
+    expect(dto.singleDataFromFindings).toBeUndefined();
+  });
+
+  it('never takes the obscura browser capability from an HTTP join', async () => {
+    const workersService = {
+      join: jest.fn().mockResolvedValue({ id: 'w-1', token: 't-1' }),
+    };
+    const controller = new WorkersController(
+      workersService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    await controller.join({ apiKey: 'key', obscuraBrowser: true });
+
+    const [dto] = workersService.join.mock.calls[0] as [{ obscuraBrowser?: boolean }];
+    expect(dto.obscuraBrowser).toBeUndefined();
   });
 });
 

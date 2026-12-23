@@ -1,9 +1,12 @@
 import {
   BadRequestException,
+  ConflictException,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { QueryFailedError } from 'typeorm';
 import {
+  ConflictError,
   InvalidInputError,
   NotFoundError,
   UnauthenticatedError,
@@ -25,7 +28,17 @@ export const isInvalidInput = (
 ): error is InvalidInputError | BadRequestException =>
   error instanceof InvalidInputError || error instanceof BadRequestException;
 
+export const isConflict = (
+  error: unknown,
+): error is ConflictError | ConflictException =>
+  error instanceof ConflictError || error instanceof ConflictException;
+
 export const isUnauthenticated = (
   error: unknown,
 ): error is UnauthenticatedError | UnauthorizedException =>
   error instanceof UnauthenticatedError || error instanceof UnauthorizedException;
+
+/** Postgres unique violation (23505) raised by a TypeORM query. */
+export const isUniqueViolation = (error: unknown): boolean =>
+  error instanceof QueryFailedError &&
+  (error.driverError as { code?: string } | undefined)?.code === '23505';

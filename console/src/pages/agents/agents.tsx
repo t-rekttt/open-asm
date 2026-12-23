@@ -1,4 +1,6 @@
 import { CommandApprovalPrompt } from './components/command-approval-prompt';
+import { OperatorQuestionCard } from './components/exploration/operator-question-card';
+import { useConversationExploration } from './components/exploration/use-conversation-exploration';
 import {
   Sheet,
   SheetContent,
@@ -12,7 +14,7 @@ import { stripPageContextFromTitle } from '@/lib/page-context';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useParams } from '@tanstack/react-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChatConversation } from './components/chat-conversation';
 import { ChatHeader } from './components/chat-header';
 import {
@@ -110,7 +112,7 @@ export default function AgentsChatPage() {
   // for a look, so it is not kept like the split one
   const [sheetOpen, setSheetOpen] = useState(false);
 
-  const [panelTab, setPanelTab] = useState<SidePanelTab>('plan');
+  const [panelTab, setPanelTab] = useState<SidePanelTab>('exploration');
 
   // Split view: the divider shares the row between chat and panel
   const rowRef = useRef<HTMLDivElement>(null);
@@ -123,16 +125,28 @@ export default function AgentsChatPage() {
   const [selectedToolCallId, setSelectedToolCallId] = useState<string | null>(
     null,
   );
+  const clearToolCallTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(clearToolCallTimer.current), []);
   const handleSelectToolCall = useCallback((id: string) => {
     // Full screen, the panel covers the chat: close it to show the call
     setSheetOpen(false);
     setSelectedToolCallId(id);
-    // Reset after scroll animation completes
-    setTimeout(() => setSelectedToolCallId(null), 2500);
+    // Reset after scroll animation completes; a newer pick restarts the wait
+    clearTimeout(clearToolCallTimer.current);
+    clearToolCallTimer.current = setTimeout(() => setSelectedToolCallId(null), 2500);
   }, []);
 
   const network = useConversationHttpRequests(conversationId, {
     running: isStreaming,
+  });
+  // The graph and the coverage matrix load only while their tab is on screen;
+  // the snapshot always does, so a question an agent is waiting on shows up
+  // whatever tab is open
+  const explorationVisible =
+    panelTab === 'exploration' && (isLargeScreen ? panelOpen : sheetOpen);
+  const exploration = useConversationExploration(conversationId, {
+    graphEnabled: explorationVisible,
+    coverageEnabled: explorationVisible,
   });
   // Kept with its conversation, so another chat opens unfiltered
   const [networkFilter, setNetworkFilter] = useState<{
@@ -173,6 +187,8 @@ export default function AgentsChatPage() {
       metadata: conversationMeta,
       browserScreenshots,
       httpRequestCount: network.requests.length,
+      hasExploration:
+        !!exploration.task || exploration.pendingQuestions.length > 0,
     });
     if (!panelContent[panelTab]) {
       const firstWithContent = SIDE_PANEL_TABS.find((t) => panelContent[t]);
@@ -197,6 +213,7 @@ export default function AgentsChatPage() {
       remoteExecuteEvents={remoteExecuteEvents}
       browserScreenshots={browserScreenshots}
       network={network}
+      exploration={exploration}
       networkToolCallId={networkToolCallId}
       onNetworkToolCallChange={setNetworkToolCallId}
       networkResetKey={networkOpens}
@@ -251,13 +268,14 @@ export default function AgentsChatPage() {
               project={project}
               todos={todos}
               goal={goal}
-              // Large screens and mobile keep the plan in the side panel
-              // only; in between it also sits above the input
-              showTodoAboveInput={!isMobile && !isLargeScreen}
+              // The todos live in the side panel's Exploration tab; in
+              // between (no room to split) they sit above the input until
+              // the full-screen panel covers the chat, so they show once
+              showTodoAboveInput={!isMobile && !isLargeScreen && !sheetOpen}
               selectedToolCallId={selectedToolCallId}
               remoteExecuteEvents={remoteExecuteEvents}
               approvalPrompt={
-                pendingApproval && (
+                pendingApproval ? (
                   <CommandApprovalPrompt
                     key={pendingApproval.approvalId}
                     approval={pendingApproval}
@@ -265,7 +283,15 @@ export default function AgentsChatPage() {
                     isSubmitting={isDecidingApproval}
                     onDecide={onDecideApproval}
                   />
-                )
+                ) : exploration.pendingQuestions.length > 0 ? (
+                  // A permission prompt goes first; the next question follows
+                  <OperatorQuestionCard
+                    key={exploration.pendingQuestions[0].id}
+                    question={exploration.pendingQuestions[0]}
+                    queueSize={exploration.pendingQuestions.length}
+                    onSettled={exploration.markAnswered}
+                  />
+                ) : null
               }
             />
           </NetworkLinkProvider>
@@ -273,8 +299,8 @@ export default function AgentsChatPage() {
 
         {/* Side panel — large screens only: splits the view with the chat
             (2/5 until xl, then half, until the divider is dragged) and shows
-            the plan, subagents, browser, tool calls, HTTP requests or turn stats one tab at
-            a time */}
+            the exploration, browser, tool calls, HTTP requests or turn stats one
+            tab at a time */}
         {panelOpen && (
           <>
             <SidePanelResizer

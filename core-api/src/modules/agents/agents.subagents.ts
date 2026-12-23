@@ -2,11 +2,13 @@ import { AgentApprovalMode, AgentMode } from '@/modules/agents/enums/agent.enums
 import {
   Injectable,
   Logger,
+  Optional,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import type { StepResult, Tool, ToolSet } from 'ai';
+import type { LanguageModel, StepResult, Tool, ToolSet } from 'ai';
 import { streamText } from 'ai';
 import { EventEmitter } from 'node:events';
 import {
@@ -27,6 +29,7 @@ import {
   AgentsWorkflowService,
   briefInputSchema,
   createSubmitResultTool,
+  groundOutput,
   HANDOFF_INSTRUCTIONS,
   neutralizeTags,
   renderBrief,
@@ -36,7 +39,8 @@ import {
 } from './agents.workflow';
 import { AgentFunction, buildAgentFunctions } from './tools/agent-function';
 import { currentToolName } from './tools/helpers';
-import type { BrowserScreenshotEvent } from './tools/remote-execute.tool';
+import { redactSensitiveOutput } from './tools/sensitive-output';
+import { type BrowserScreenshotEvent, wantsBrowser } from './tools/browser.tools';
 import type { AgentFunctionContext } from './tools/types';
 import type { AgentDefinitionResponseDto } from './dto/agent-definition.dto';
 import type {
@@ -49,30 +53,91 @@ import { AgentSubagent } from './entities/agent-subagent.entity';
 import { SubagentStatus } from './enums/agent.enums';
 import {
   type SubagentBrief,
+  type SubagentExploration,
   type SubagentMetadata,
   type SubagentOutput,
   type SubagentStep,
   type SubagentToolCall,
   updateConversationMetadata,
 } from './shared/conversation-metadata';
-import { DEFAULT_MAX_STEPS, stepLimit } from './shared/step-limit';
+import {
+  DEFAULT_MAX_STEPS,
+  FINAL_REPORT_NOTE,
+  HANDOFF_NOTE,
+  segmentLimit,
+} from './shared/step-limit';
 import { addSteps, emptyStats, finalizeStats } from './shared/turn-stats';
-import { InvalidInputError, NotFoundError } from '@/common/errors/domain.errors';
+import {
+  ConflictError,
+  InvalidInputError,
+  NotFoundError,
+} from '@/common/errors/domain.errors';
+import {
+  ExplorationAssignment,
+  withAssetContext,
+} from './exploration/exploration-assignment';
+import {
+  buildSpecialistProfiles,
+  renderSubagentCatalog,
+} from './subagent-catalog';
+import {
+  SUBAGENT_CANCEL_EVENT,
+  SUBAGENT_ENDED_EVENT,
+  type SubagentCancelEvent,
+  type SubagentEndedEvent,
+} from './exploration/subagent-events';
 
 /**
  * Background runs per process. Wide enough that one conversation can fan out
- * over several independent surfaces at once without starving the others.
+ * over several independent surfaces at once without starving the others;
+ * several instances each drain the queue up to this many. Set with
+ * `AGENT_SUBAGENT_MAX_CONCURRENCY`.
  */
-export const SUBAGENT_MAX_CONCURRENCY = 4;
-/** Pending + running subagents allowed per conversation. */
-export const SUBAGENT_MAX_ACTIVE_PER_CONVERSATION = 10;
+export const SUBAGENT_DEFAULT_MAX_CONCURRENCY = 8;
+/**
+ * Pending + running subagents allowed per conversation: the one ceiling on
+ * how much an exploration may fan out. Set with
+ * `AGENT_SUBAGENT_MAX_ACTIVE_PER_CONVERSATION`.
+ */
+export const SUBAGENT_DEFAULT_MAX_ACTIVE_PER_CONVERSATION = 32;
+/** Highest value either limit accepts from the environment. */
+const SUBAGENT_LIMIT_ENV_MAX = 1_000;
 export const SUBAGENT_TASK_MAX_CHARS = 8_000;
 /** Rendered length of a structured brief (its fields are capped one by one). */
 export const SUBAGENT_BRIEF_MAX_CHARS = 20_000;
 export const SUBAGENT_RESULT_MAX_CHARS = 20_000;
 /** Restarts a stale run survives before it is marked failed. */
 export const SUBAGENT_MAX_ATTEMPTS = 2;
-export const SUBAGENT_JOB_TIMEOUT_MS = 20 * 60_000;
+/**
+ * How long one segment of a run works before it must hand off: past it the
+ * model writes a summary and a fresh segment continues from it. Set with
+ * `AGENT_SUBAGENT_SEGMENT_MS`.
+ */
+export const SUBAGENT_DEFAULT_SEGMENT_MS = 30 * 60_000;
+/**
+ * Segments one run may chain before the last must write its final report.
+ * Set with `AGENT_SUBAGENT_MAX_SEGMENTS`.
+ */
+export const SUBAGENT_DEFAULT_MAX_SEGMENTS = 4;
+/**
+ * After the soft deadline, time left for the model to wrap up by itself. Past
+ * it the step still running is aborted and the summary is written from the
+ * steps that finished. Set with `AGENT_SUBAGENT_SEGMENT_GRACE_MS`.
+ */
+export const SUBAGENT_DEFAULT_SEGMENT_GRACE_MS = 3 * 60_000;
+/** Longest the summary of an aborted segment may take. */
+const SUBAGENT_SUMMARY_TIMEOUT_MS = 2 * 60_000;
+/** Opens the result of a run that used every segment before it finished. */
+export const SUBAGENT_UNFINISHED_PREFIX =
+  '[Unfinished: this run used its whole time budget before it finished. What follows is its report of the work done and of what is left.]\n\n';
+/** Cap of the activity log an aborted segment is summarized from. */
+const SUBAGENT_ACTIVITY_LOG_MAX_CHARS = 24_000;
+const SUBAGENT_ACTIVITY_FIELD_MAX_CHARS = 600;
+const SUBAGENT_SEGMENT_MS_ENV_MAX = 24 * 60 * 60_000;
+const SUBAGENT_MAX_SEGMENTS_ENV_MAX = 20;
+/** Tells a segment that follows a handoff to carry on instead of starting over. */
+const CONTINUE_NOTE =
+  'Your previous segment ran out of time or steps. Continue the task from your handoff summary above. Do not redo finished work.';
 /** A running row with no heartbeat for this long was interrupted. */
 export const SUBAGENT_STALE_MS = 2 * 60_000;
 export const SUBAGENT_HEARTBEAT_MS = 30_000;
@@ -94,6 +159,119 @@ export const SUBAGENT_TRANSCRIPT_MAX_CHARS = 200_000;
 export const SUBAGENT_MAX_DEPENDENCIES = 10;
 /** Highest step budget a dispatch may set. */
 export const SUBAGENT_MAX_STEPS_OVERRIDE = 200;
+/** Assets and graph nodes one dispatch may name. */
+export const SUBAGENT_MAX_ASSETS = 50;
+export const SUBAGENT_MAX_PARENTS = 20;
+
+/** A whole number from 1 to the cap; anything else (unset, text, zero, a fraction, too large) is the fallback. */
+function limitFromEnv(raw: string | undefined, fallback: number): number {
+  const text = raw?.trim() ?? '';
+  if (!/^\d+$/.test(text)) return fallback;
+  const value = Number(text);
+  return value >= 1 && value <= SUBAGENT_LIMIT_ENV_MAX ? value : fallback;
+}
+
+/** The segment limits as the environment sets them; an invalid value keeps the default. */
+export function subagentSegmentLimits(env: NodeJS.ProcessEnv = process.env): {
+  segmentMs: number;
+  maxSegments: number;
+  graceMs: number;
+} {
+  const whole = (raw: string | undefined, max: number, fallback: number) => {
+    const text = raw?.trim() ?? '';
+    if (!/^\d+$/.test(text)) return fallback;
+    const value = Number(text);
+    return value >= 1 && value <= max ? value : fallback;
+  };
+  return {
+    segmentMs: whole(
+      env.AGENT_SUBAGENT_SEGMENT_MS,
+      SUBAGENT_SEGMENT_MS_ENV_MAX,
+      SUBAGENT_DEFAULT_SEGMENT_MS,
+    ),
+    maxSegments: whole(
+      env.AGENT_SUBAGENT_MAX_SEGMENTS,
+      SUBAGENT_MAX_SEGMENTS_ENV_MAX,
+      SUBAGENT_DEFAULT_MAX_SEGMENTS,
+    ),
+    graceMs: whole(
+      env.AGENT_SUBAGENT_SEGMENT_GRACE_MS,
+      SUBAGENT_SEGMENT_MS_ENV_MAX,
+      SUBAGENT_DEFAULT_SEGMENT_GRACE_MS,
+    ),
+  };
+}
+
+/** A message of a subagent run: the brief, a handoff and what follows are all text. */
+type RunMessage = { role: 'user' | 'assistant'; content: string };
+
+/** One line per finished step and tool call, newest last, cut from the front to fit. */
+function renderActivityLog(steps: StepResult<ToolSet>[]): string {
+  const cut = (value: string | null) =>
+    (value ?? '').length > SUBAGENT_ACTIVITY_FIELD_MAX_CHARS
+      ? `${(value ?? '').slice(0, SUBAGENT_ACTIVITY_FIELD_MAX_CHARS)}…`
+      : (value ?? '');
+  const lines = steps.flatMap((finishedStep, index) => {
+    const entry = toTranscriptStep(finishedStep);
+    return [
+      `step ${index + 1}: ${cut(entry.text) || '(tool calls only)'}`,
+      ...entry.toolCalls.map(
+        (call) =>
+          `  - ${call.toolName}(${cut(call.input)}) -> ${
+            call.error ? `error: ${cut(call.error)}` : cut(call.output)
+          }`,
+      ),
+    ];
+  });
+  const log = lines.join('\n');
+  return log.length > SUBAGENT_ACTIVITY_LOG_MAX_CHARS
+    ? `…${log.slice(-SUBAGENT_ACTIVITY_LOG_MAX_CHARS)}`
+    : log || '(no step finished)';
+}
+
+/** The two limits as the environment sets them; an invalid value keeps the default. */
+export function subagentLimits(env: NodeJS.ProcessEnv = process.env): {
+  maxConcurrency: number;
+  maxActivePerConversation: number;
+} {
+  return {
+    maxConcurrency: limitFromEnv(
+      env.AGENT_SUBAGENT_MAX_CONCURRENCY,
+      SUBAGENT_DEFAULT_MAX_CONCURRENCY,
+    ),
+    maxActivePerConversation: limitFromEnv(
+      env.AGENT_SUBAGENT_MAX_ACTIVE_PER_CONVERSATION,
+      SUBAGENT_DEFAULT_MAX_ACTIVE_PER_CONVERSATION,
+    ),
+  };
+}
+
+/**
+ * A run of the same subagent on the same assets with the same objective is
+ * already pending or running. Carries its id so the caller can wait for it.
+ */
+export class DuplicateDispatchError extends ConflictError {
+  constructor(
+    readonly duplicateOf: string,
+    name: string,
+  ) {
+    super(
+      `A "${name}" subagent (${duplicateOf}) is already running the same objective on the same assets: wait for its result, or set allow_duplicate to true if this run is meant to repeat it. ` +
+        'A run with an empty asset_ids list counts as covering every asset, so it matches any active run with the same objective: pass asset_ids to tell jobs on different assets apart',
+    );
+  }
+}
+
+const normalizeObjective = (text: string): string =>
+  text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/**
+ * Two runs cover the same assets when they share one, or either one names none
+ * (it covers them all): an empty list overlaps every active run, so a model
+ * that omits asset_ids is refused against any run with the same objective.
+ */
+const assetsOverlap = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === 0 || b.length === 0 || a.some((id) => b.includes(id));
 
 /** Extras of one dispatch beyond the task text. */
 export interface DispatchOptions {
@@ -105,10 +283,20 @@ export interface DispatchOptions {
   derivedFrom?: string[];
   continuesFrom?: string;
   maxSteps?: number;
+  /** The running exploration task it serves, as the assignment accepted it (never set by a model). */
+  exploration?: SubagentExploration & { taskId: string };
+  /** Dispatch even when the same subagent already runs the same objective on the same assets. */
+  allowDuplicate?: boolean;
 }
 
 const ACTIVE = [SubagentStatus.PENDING, SubagentStatus.IN_PROGRESS];
 const FINISHED = [SubagentStatus.COMPLETED, SubagentStatus.FAILED];
+/** A row in one of these states is over: nothing will run it again. */
+const ENDED = [
+  SubagentStatus.COMPLETED,
+  SubagentStatus.FAILED,
+  SubagentStatus.CANCELLED,
+];
 
 const dispatchInput = z.object({
   name: z
@@ -137,6 +325,27 @@ const dispatchInput = z.object({
     .uuid()
     .optional()
     .describe('Plan step this job serves (defaults to the step in progress)'),
+  asset_ids: z
+    .array(z.string().uuid())
+    .max(SUBAGENT_MAX_ASSETS)
+    .optional()
+    .describe(
+      'Assets of the exploration scope this job covers. The reply lists the ids the exploration refused (rejectedAssetIds); a summary of the accepted ones is put in the job context. ' +
+        'Always pass them: a job with none counts as covering every asset, so the duplicate check matches it against every active run of the same specialist with the same objective. Ignored when no exploration runs',
+    ),
+  parent_ids: z
+    .array(z.string().uuid())
+    .max(SUBAGENT_MAX_PARENTS)
+    .optional()
+    .describe(
+      'Exploration graph nodes this job continues from (the candidate it verifies, the fact it builds on). The goal stands in when none is valid (lineageFallback). Ignored when no exploration runs',
+    ),
+  allow_duplicate: z
+    .boolean()
+    .optional()
+    .describe(
+      'Dispatch even though the same subagent already runs the same objective on the same assets (the reply otherwise names it in duplicateOf). Ignored when no exploration is running',
+    ),
   max_steps: z
     .number()
     .int()
@@ -199,7 +408,9 @@ export function toTranscriptStep(
       output: null,
       error: null,
     };
-    if (part.type === 'tool-result') call.output = clip(part.output);
+    if (part.type === 'tool-result') {
+      call.output = clip(redactSensitiveOutput(part.toolName, part.output));
+    }
     if (part.type === 'tool-error') call.error = clip(errorMessage(part.error));
     calls.set(part.toolCallId, call);
   }
@@ -249,6 +460,8 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgentsSubagentsService.name);
   private readonly events = new EventEmitter();
   private readonly shutdown = new AbortController();
+  /** Limits of this process, read once from the environment at start. */
+  readonly limits = subagentLimits();
   private running = 0;
   /** A dispatch arrived while every slot was busy (maybe about to exit) */
   private kickRequested = false;
@@ -268,6 +481,10 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
     private readonly definitions: AgentsDefinitionsService,
     private readonly skills: AgentsSkillsService,
     private readonly workflow: AgentsWorkflowService,
+    /** Announces the end of a run that served an exploration; absent in specs that do not care. */
+    @Optional() private readonly domainEvents?: EventEmitter2,
+    /** Links a dispatch to the running exploration of its conversation; absent in specs that do not care. */
+    @Optional() private readonly assignment?: ExplorationAssignment,
   ) {
     this.events.setMaxListeners(0);
   }
@@ -323,52 +540,21 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /** System prompt section listing the subagents, or '' when there are none. */
+  /**
+   * System prompt section listing the specialists (built-in and custom) and
+   * how to delegate to them, or '' when there are none. `approvalMode` is the
+   * conversation's: it decides which specialists can run commands; unset, the
+   * stricter non-AUTO reading applies.
+   */
   async buildSubagentsPrompt(
     workspaceId: string,
     userId: string,
+    approvalMode: AgentApprovalMode = AgentApprovalMode.MANUAL,
   ): Promise<string> {
     const defs = await this.list(workspaceId, userId);
-    if (defs.length === 0) return '';
-    const lines = defs.map((d) => {
-      const title = d.title ? ` (${d.title})` : '';
-      return `- **${d.name}**${title}: ${d.description}`;
+    return renderSubagentCatalog(buildSpecialistProfiles(defs, approvalMode), {
+      approvalMode,
     });
-    // A reporter-style subagent, if the user has one, gets the closing step
-    const reporter = defs.find(
-      (d) => d.name === 'reporter' || /report/i.test(d.name),
-    );
-    const closing = reporter
-      ? `\n\nTo finish a multi-step task, dispatch \`${reporter.name}\` with the findings and ids you gathered (and the user's language) to produce the final report, then show the user the report it returns in full and unchanged, followed by one line on what to fix first. Do this before ending the task; do not ask whether to report.`
-      : '';
-    return (
-      '## Available Subagents\n' +
-      'You are the main agent: you orchestrate and talk with the user, subagents do the work. ' +
-      'Anything that touches a target — scanning, enumeration, crawling, fuzzing, payload spraying, reproducing a finding, reading a repository — ' +
-      'is a subagent\'s job, even when it looks small; dispatch it with `dispatch_subagent` while you execute the plan step whose outcome it serves. ' +
-      'Plan steps are outcomes, never "dispatch X": the step you write says what is produced, and you decide which subagents deliver it when you run it.\n' +
-      'Keep for yourself only small talk, workspace lookups, plan and memory bookkeeping, reading subagent output, and the final answer.\n' +
-      'How to delegate well:\n' +
-      '- A step is complete only once its subagents\' results are back and read, not when they were dispatched: dispatching is not completing.\n' +
-      '- Dispatch wide in ONE step: independent subagents go in the same step so they run in parallel; never dispatch one and wait while nothing else runs.\n' +
-      '- One job per subagent, one target per job. Split a surface into as many subagents as it has independent dimensions (per host, per endpoint group, per vulnerability class, per validation).\n' +
-      '- Re-dispatch on every new surface: a new host, endpoint group, parameter cluster, JS bundle, login form or technology version is a new subagent, not a new step inside the one that found it.\n' +
-      '- Every candidate finding gets its own validation subagent, and that verifier is not told the expected verdict or the payload that supposedly worked.\n' +
-      '- Every dispatch is a brief that stands alone: `objective` (the exact target, ids and the question), `expected_output` (what to hand back and the evidence that ends the job), ' +
-      '`context` (what is known, what is missing), `must_do` and `must_not`. A subagent sees nothing else of this conversation, so a vague brief returns a vague result.\n' +
-      '- Chain dependent work instead of waiting for it: a job that needs another job\'s result is dispatched right away with `after: [ids]`. ' +
-      'It starts once those finish and receives their results, so you do not relay them by hand. Independent jobs get no `after`.\n' +
-      "- Say where a job came from: a job you dispatch because of another subagent's result (validating its finding, exploring the surface it found) names that subagent in `from: [ids]`, so the workflow shows how the work branched.\n" +
-      '- The workflow notebook is shared: facts and open questions every subagent hands back, and your own entries from `add_workflow_note` (scope decisions, what to skip and why), ' +
-      'reach each subagent dispatched later. Record a decision there once instead of repeating it in every brief.\n' +
-      '- A result that is incomplete or raises a follow-up goes back to the same subagent with `continue_subagent(id, message)`, which keeps its earlier task and answer; ' +
-      'a job that is no longer needed is stopped with `cancel_subagent(id)`.\n' +
-      '- A subagent runs in the background and returns a structured result (outcome, summary, facts, candidate findings, open questions). Its result reaches you on its own at your next step once it finishes or fails: never poll for it. ' +
-      'Keep working on whatever does not depend on it; when only waiting is left, call `wait_for_subagents`. Judge a result against the goal and read the raw lines behind it with `read_tool_output` before calling anything confirmed. ' +
-      'An outcome of `partial` or `blocked` is not done: continue it, re-dispatch differently, or record why in the notebook.\n' +
-      lines.join('\n') +
-      closing
-    );
   }
 
   // ---------------------------------------------------------------
@@ -435,9 +621,28 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
           throw new InvalidInputError('The run was stopped');
         }
 
+        // A follow-up continues a finished run, so it cannot repeat an active one
+        if (
+          options.exploration &&
+          !options.allowDuplicate &&
+          !options.continuesFrom
+        ) {
+          const duplicate = await this.findDuplicate(
+            m,
+            ctx.conversationId,
+            def.name,
+            options.brief?.objective ?? text,
+            options.exploration.assetIds,
+          );
+          if (duplicate) throw new DuplicateDispatchError(duplicate.id, def.name);
+        }
+
         const active = await m.count(AgentSubagent, {
           where: { conversationId: ctx.conversationId, status: In(ACTIVE) },
         });
+        // Named like the placeholder of this message in the `errors` i18n namespace
+        const SUBAGENT_MAX_ACTIVE_PER_CONVERSATION =
+          this.limits.maxActivePerConversation;
         if (active >= SUBAGENT_MAX_ACTIVE_PER_CONVERSATION) {
           throw new InvalidInputError(
             `At most ${SUBAGENT_MAX_ACTIVE_PER_CONVERSATION} subagents can be active per conversation; wait for running ones to finish`,
@@ -488,6 +693,15 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
           ...(options.continuesFrom
             ? { continuesFrom: options.continuesFrom }
             : {}),
+          ...(options.exploration
+            ? {
+                taskId: options.exploration.taskId,
+                exploration: {
+                  assetIds: options.exploration.assetIds,
+                  parentNodeIds: options.exploration.parentNodeIds,
+                },
+              }
+            : {}),
           ...(options.maxSteps
             ? {
                 maxSteps: Math.min(
@@ -519,6 +733,34 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
     this.notify(ctx.conversationId);
     this.kick();
     return saved;
+  }
+
+  /** The active run of this subagent that already does the same job, if any. */
+  private async findDuplicate(
+    m: EntityManager,
+    conversationId: string,
+    name: string,
+    objective: string,
+    assetIds: readonly string[],
+  ): Promise<AgentSubagent | undefined> {
+    const active = await m.find(AgentSubagent, {
+      where: { conversationId, name, status: In(ACTIVE) },
+      select: ['id', 'name', 'task', 'metadata'],
+    });
+    const wanted = normalizeObjective(objective);
+    return active.find(
+      (row) =>
+        normalizeObjective(row.metadata?.brief?.objective ?? row.task ?? '') ===
+          wanted &&
+        assetsOverlap(row.metadata?.exploration?.assetIds ?? [], assetIds),
+    );
+  }
+
+  /** Rows by id (the exploration sweeps check which runs ended). */
+  findByIds(ids: string[]): Promise<AgentSubagent[]> {
+    return ids.length === 0
+      ? Promise.resolve([])
+      : this.subagentRepository.find({ where: { id: In(ids) } });
   }
 
   /**
@@ -587,6 +829,12 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
     return true;
   }
 
+  /** The exploration calls off a run (its task ended). */
+  @OnEvent(SUBAGENT_CANCEL_EVENT, { promisify: true })
+  async onCancelRequested(event: SubagentCancelEvent): Promise<void> {
+    await this.cancelOne(event.conversationId, event.subagentId);
+  }
+
   /**
    * Stale running rows (no heartbeat) go back to pending, or to failed once
    * they ran out of attempts, in one statement so no runner can claim a row
@@ -628,7 +876,7 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
   private kick(): void {
     this.kickRequested = true;
     while (
-      this.running < SUBAGENT_MAX_CONCURRENCY &&
+      this.running < this.limits.maxConcurrency &&
       !this.shutdown.signal.aborted
     ) {
       this.kickRequested = false;
@@ -693,6 +941,9 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
   private async run(job: AgentSubagent): Promise<void> {
     const cancel = new AbortController();
     this.runs.set(job.id, cancel);
+    // Known once the conversation is loaded; the failure path needs it too
+    let workspaceOfRun: string | undefined;
+    let browserOffered = false;
     const heartbeat = setInterval(() => {
       this.updateReturning<{ id: string }>(
         `UPDATE agent_subagents SET "updatedAt" = now() WHERE id = $1 AND status = $2 RETURNING id`,
@@ -733,6 +984,7 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
       if (!conversation) return; // deleted: the row cascaded away
 
       const { workspaceId, createdBy: userId } = conversation;
+      workspaceOfRun = workspaceId;
       // Resolved at run time: edits made after the dispatch apply
       const { def } = await this.find(workspaceId, userId, job.name);
       if (!def) throw new Error(`Subagent "${job.name}" no longer exists`);
@@ -764,7 +1016,7 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
       const approval: ApprovalSettings | undefined = allowWrite
         ? { userId, mode: AgentApprovalMode.AUTO, unattended: true }
         : undefined;
-      // The pages its browser commands load go to the conversation's Browser
+      // The pages its browser actions load go to the conversation's Browser
       // panel, labelled with this run. Nothing here waits on the user: the
       // tools are auto-allowed or never offered.
       const toolEvents = new EventEmitter();
@@ -785,7 +1037,32 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
         // Provenance of what it records (propose_vulnerability)
         job.name,
         job.id,
+        // A run dispatched for an exploration task also gets its worker tools
+        job.metadata?.taskId
+          ? {
+              role: 'worker',
+              taskId: job.metadata.taskId,
+              subagentId: job.id,
+              parentNodeIds: job.metadata.exploration?.parentNodeIds,
+            }
+          : undefined,
       );
+      // Its own browser session (closed when the run ends), for a definition
+      // that asks for the browser; read-only tools only without approval
+      const browserTools = wantsBrowser(overrides)
+        ? await this.agentTool.getBrowserTools({
+            workspaceId,
+            userId,
+            mode: AgentMode.AGENT,
+            emitter: toolEvents,
+            conversationId: conversation.id,
+            approval,
+            projectId: conversation.projectId,
+            agentName: job.name,
+            subagentId: job.id,
+          })
+        : {};
+      browserOffered = Object.keys(browserTools).length > 0;
       // The skills the definition declares, offered as the main agent's are:
       // listed in the prompt, loaded on demand with load_skill
       const skills = await this.skills.resolveSkills(
@@ -808,6 +1085,7 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
               .filter((t) => allTools[t])
               .map((t) => [t, allTools[t]]),
           ),
+          ...browserTools,
           ...Object.fromEntries(
             requested
               .filter((t) => t.startsWith('stm_') && t in stmTools)
@@ -835,56 +1113,154 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
         overrides.maxSteps ??
         llmConfig.maxSteps ??
         DEFAULT_MAX_STEPS;
-      const limit = stepLimit(maxSteps);
-      const messages = await this.buildRunMessages(job);
+      const baseMessages = await this.buildRunMessages(job);
+      const { segmentMs, maxSegments, graceMs } = subagentSegmentLimits();
+      const system = [
+        SECURITY_PREAMBLE,
+        def.systemPrompt,
+        HANDOFF_INSTRUCTIONS,
+        this.skills.formatSubagentSkillsPrompt(skills),
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
       const startedAt = Date.now();
-      // A timeout aborts the run without flipping the shutdown or cancel
-      // flag, so it fails rather than requeues
-      const abortSignal = AbortSignal.any([
-        this.shutdown.signal,
-        cancel.signal,
-        AbortSignal.timeout(SUBAGENT_JOB_TIMEOUT_MS),
-      ]);
-      // Streaming, not generateText: some OpenAI-compatible providers answer a
-      // non-streaming request with an SSE-framed body (a JSON object followed
-      // by `data: [DONE]`) that fails to parse.
-      const result = streamText({
-        model,
-        system: [
-          SECURITY_PREAMBLE,
-          def.systemPrompt,
-          HANDOFF_INSTRUCTIONS,
-          this.skills.formatSubagentSkillsPrompt(skills),
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-        messages,
-        tools,
-        ...limit,
-        ...(overrides.temperature !== undefined
-          ? { temperature: overrides.temperature }
-          : {}),
-        ...(overrides.topP !== undefined ? { topP: overrides.topP } : {}),
-        ...reasoning,
-        ...(llmConfig.maxOutputTokens
-          ? { maxOutputTokens: llmConfig.maxOutputTokens }
-          : {}),
-        maxRetries: 2,
-        abortSignal,
-        onStepEnd: recordStep,
-      });
+      const steps: StepResult<ToolSet>[] = [];
+      // A run is a chain of segments: one that spends its time or steps
+      // writes a handoff summary and the next starts from it, so a long job
+      // is not cut off and does not carry its whole transcript along. An
+      // earlier attempt of this row may have done some already.
+      let segmentsDone = job.metadata?.segmentsDone ?? 0;
+      let handoff = job.metadata?.segmentSummary;
+      let rawText = '';
+      let unfinished = false;
+      for (;;) {
+        const final = segmentsDone + 1 >= maxSegments;
+        const segment = segmentLimit(maxSteps, {
+          deadlineAt: Date.now() + segmentMs,
+          final,
+        });
+        // The hard deadline. It flips neither the shutdown nor the cancel
+        // flag: it only fires when the model ignored the soft deadline, in
+        // practice because a step (a tool, a model call) is stuck.
+        const deadline = AbortSignal.timeout(segmentMs + graceMs);
+        const abortSignal = AbortSignal.any([
+          this.shutdown.signal,
+          cancel.signal,
+          deadline,
+        ]);
+        const finished: StepResult<ToolSet>[] = [];
+        const messages: RunMessage[] = handoff
+          ? [
+              ...baseMessages,
+              { role: 'assistant', content: handoff },
+              { role: 'user', content: CONTINUE_NOTE },
+            ]
+          : baseMessages;
+        // Streaming, not generateText: some OpenAI-compatible providers answer a
+        // non-streaming request with an SSE-framed body (a JSON object followed
+        // by `data: [DONE]`) that fails to parse.
+        const result = streamText({
+          model,
+          system,
+          messages,
+          tools,
+          stopWhen: segment.stopWhen,
+          prepareStep: segment.prepareStep,
+          ...(overrides.temperature !== undefined
+            ? { temperature: overrides.temperature }
+            : {}),
+          ...(overrides.topP !== undefined ? { topP: overrides.topP } : {}),
+          ...reasoning,
+          ...(llmConfig.maxOutputTokens
+            ? { maxOutputTokens: llmConfig.maxOutputTokens }
+            : {}),
+          maxRetries: 2,
+          abortSignal,
+          onStepEnd: (finishedStep) => {
+            finished.push(finishedStep);
+            recordStep(finishedStep);
+          },
+        });
 
-      const steps = await result.steps;
-      // An abort after the first step resolves with the partial run instead
-      // of rejecting: it must not be stored as a completed result
-      abortSignal.throwIfAborted();
-      const rawText = await result.text;
+        let timedOut = false;
+        try {
+          const done = await result.steps;
+          // An abort after the first step resolves with the partial run
+          // instead of rejecting: it must not be stored as a completed result
+          abortSignal.throwIfAborted();
+          steps.push(...done);
+          rawText = await result.text;
+        } catch (error) {
+          // A user's cancel or a shutdown is not a deadline: those fail or
+          // requeue the row as before
+          if (
+            !deadline.aborted ||
+            cancel.signal.aborted ||
+            this.shutdown.signal.aborted
+          ) {
+            throw error;
+          }
+          timedOut = true;
+          steps.push(...finished);
+          this.logger.warn(
+            `Subagent ${job.id} (${job.name}) hit its segment deadline after ${finished.length} steps`,
+          );
+          // A run that already handed its result back has nothing to summarize
+          rawText = output
+            ? ''
+            : await this.summarizeAbandoned({
+                model,
+                system,
+                messages,
+                steps: finished,
+                final,
+                signals: [this.shutdown.signal, cancel.signal],
+              });
+        }
+        segmentsDone += 1;
+        // Done by itself, or handed its result back: nothing left to continue
+        if (output || (!timedOut && !segment.wrappedUp())) break;
+        if (final) {
+          unfinished = true;
+          break;
+        }
+        handoff = truncate(
+          rawText.trim() || '(The previous segment wrote no summary.)',
+          SUBAGENT_RESULT_MAX_CHARS,
+        );
+        // Kept on the row: an attempt restarted after a crash resumes here
+        await this.subagentRepository
+          .query(
+            `UPDATE agent_subagents
+               SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb, "updatedAt" = now()
+             WHERE id = $1 AND status = $3`,
+            [
+              job.id,
+              JSON.stringify({ segmentsDone, segmentSummary: handoff }),
+              SubagentStatus.IN_PROGRESS,
+            ],
+          )
+          .catch((error) =>
+            this.logger.error('Failed to save subagent handoff', error),
+          );
+      }
       await transcriptWrites;
 
       const stats = finalizeStats(addSteps(emptyStats(startedAt), steps), {
         cost: this.modelsCatalog.costOf(llmConfig.provider, llmConfig.model),
       });
+      // The model wrote the ids in `submit_result`: keep only what this run
+      // can vouch for (its own tool calls, the assets and parents of its dispatch)
+      const grounded = output
+        ? groundOutput(output, {
+            toolCallIds: new Set(
+              steps.flatMap((s) => (s.toolCalls ?? []).map((c) => c.toolCallId)),
+            ),
+            parentNodeIds: job.metadata?.exploration?.parentNodeIds ?? [],
+            assetIds: job.metadata?.exploration?.assetIds ?? [],
+          })
+        : undefined;
       const metadata: SubagentMetadata = {
         model: llmConfig.model,
         provider: llmConfig.provider,
@@ -899,17 +1275,22 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
             ),
           ),
         ],
-        ...(output ? { output } : {}),
+        segments: segmentsDone,
+        ...(unfinished ? { unfinished: true } : {}),
+        ...(grounded ? { output: grounded } : {}),
       };
       const text =
-        rawText.trim() ||
-        (output ? renderOutput(output) : '') ||
-        '(The subagent returned no summary.)';
-      await this.subagentRepository.query(
+        (unfinished ? SUBAGENT_UNFINISHED_PREFIX : '') +
+        (rawText.trim() ||
+          (grounded ? renderOutput(grounded) : '') ||
+          '(The subagent returned no summary.)');
+      const completed = await this.updateReturning<{ id: string }>(
         `UPDATE agent_subagents
            SET status = $2, result = $3, "completedAt" = now(), "updatedAt" = now(),
-               version = version + 1, metadata = COALESCE(metadata, '{}'::jsonb) || $4::jsonb
-         WHERE id = $1 AND status = $5`,
+               version = version + 1,
+               metadata = (COALESCE(metadata, '{}'::jsonb) || $4::jsonb) - 'segmentSummary'
+         WHERE id = $1 AND status = $5
+         RETURNING id`,
         [
           job.id,
           SubagentStatus.COMPLETED,
@@ -918,13 +1299,20 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
           SubagentStatus.IN_PROGRESS,
         ],
       );
-      if (output) {
-        // Its facts and open questions go to the notebook for later runs
-        await this.workflow
-          .recordOutput(job, output)
-          .catch((error) =>
-            this.logger.error('Failed to record subagent notes', error),
-          );
+      if (completed.length > 0) {
+        this.announceEnd(job, workspaceOfRun);
+        if (grounded) {
+          // Its facts and open questions go to the notebook for later runs
+          await this.workflow
+            .recordOutput(job, grounded)
+            .catch((error) =>
+              this.logger.error('Failed to record subagent notes', error),
+            );
+        }
+      } else {
+        // Cancelled or requeued as it finished: the row keeps its state and
+        // this result is not the row's, so it reaches no notebook
+        await this.announceIfEnded(job, workspaceOfRun);
       }
       // Subagent tokens count toward the conversation totals (not a turn)
       await updateConversationMetadata(
@@ -942,7 +1330,9 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
       // Steps of the failed run land before the status leaves in_progress
       await transcriptWrites;
       if (cancel.signal.aborted) {
-        // Cancelled: the row already says so
+        // Cancelled here or elsewhere, or requeued by recoverStale on another
+        // instance (its heartbeat then found no running row): the row says
+        await this.announceIfEnded(job, workspaceOfRun);
       } else if (this.shutdown.signal.aborted) {
         await this.subagentRepository
           .query(
@@ -953,25 +1343,77 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
           .catch((err) => this.logger.error('Failed to requeue subagent', err));
       } else {
         this.logger.error(`Subagent ${job.id} (${job.name}) failed`, error);
-        await this.subagentRepository
-          .query(
-            `UPDATE agent_subagents SET status = $2, error = $3, "completedAt" = now(),
-               "updatedAt" = now(), version = version + 1 WHERE id = $1 AND status = $4`,
-            [
-              job.id,
-              SubagentStatus.FAILED,
-              errorMessage(error).slice(0, 2_000),
-              SubagentStatus.IN_PROGRESS,
-            ],
-          )
-          .catch((err) =>
-            this.logger.error('Failed to mark subagent failed', err),
-          );
+        const failed = await this.updateReturning<{ id: string }>(
+          `UPDATE agent_subagents SET status = $2, error = $3, "completedAt" = now(),
+             "updatedAt" = now(), version = version + 1,
+             metadata = COALESCE(metadata, '{}'::jsonb) - 'segmentSummary'
+           WHERE id = $1 AND status = $4
+           RETURNING id`,
+          [
+            job.id,
+            SubagentStatus.FAILED,
+            errorMessage(error).slice(0, 2_000),
+            SubagentStatus.IN_PROGRESS,
+          ],
+        ).catch((err) => {
+          this.logger.error('Failed to mark subagent failed', err);
+          return null;
+        });
+        // A failed write leaves the row running: the stale sweep deals with it
+        if (failed && failed.length > 0) this.announceEnd(job, workspaceOfRun);
+        else if (failed) await this.announceIfEnded(job, workspaceOfRun);
       }
     } finally {
       clearInterval(heartbeat);
       this.runs.delete(job.id);
       this.notify(job.conversationId);
+      // Each run has its own browser: nothing reuses it after the run
+      if (browserOffered && workspaceOfRun) {
+        void this.agentTool.closeBrowser(
+          workspaceOfRun,
+          job.conversationId,
+          job.id,
+        );
+      }
+    }
+  }
+
+  /**
+   * `announceEnd` for a run whose own write changed no row: the row is read
+   * again and announced only when it really ended (cancelled, completed or
+   * failed), never while it is pending (requeued) or running again.
+   */
+  private async announceIfEnded(
+    job: AgentSubagent,
+    workspaceId: string | undefined,
+  ): Promise<void> {
+    if (!this.domainEvents || !workspaceId || !job.metadata?.taskId) return;
+    const row = await this.subagentRepository
+      .findOne({ where: { id: job.id }, select: ['id', 'status'] })
+      .catch((error) => {
+        this.logger.warn(`Could not read subagent ${job.id}: ${String(error)}`);
+        return null;
+      });
+    if (row && ENDED.includes(row.status)) this.announceEnd(job, workspaceId);
+  }
+
+  /**
+   * Tells the exploration that a run dispatched for its task ended (done,
+   * failed or cancelled), so its result reaches the graph without waiting for
+   * the sweep.
+   */
+  private announceEnd(job: AgentSubagent, workspaceId: string | undefined): void {
+    const { taskId } = job.metadata ?? {};
+    if (!this.domainEvents || !workspaceId || !taskId) return;
+    try {
+      this.domainEvents.emit(SUBAGENT_ENDED_EVENT, {
+        subagentId: job.id,
+        conversationId: job.conversationId,
+        workspaceId,
+        taskId,
+      } satisfies SubagentEndedEvent);
+    } catch (error) {
+      this.logger.warn(`Could not announce the end of subagent ${job.id}: ${String(error)}`);
     }
   }
 
@@ -1258,9 +1700,20 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
     ctx: AgentFunctionContext,
   ) {
     try {
-      const brief = toBrief(input);
+      const run = this.runOf(ctx);
+      // Null when no exploration runs: the dispatch is then the plain one
+      const prepared = await this.assignment?.prepare({
+        conversationId: run.conversationId,
+        workspaceId: run.workspaceId,
+        assetIds: input.asset_ids,
+        parentIds: input.parent_ids,
+      });
+      const brief = withAssetContext(
+        toBrief(input),
+        prepared?.assetContext ?? '',
+      );
       const row = await this.dispatch(
-        this.runOf(ctx),
+        run,
         input.name,
         input.targets?.length
           ? `${renderBrief(brief)}\n\n## Targets\n${input.targets.map((t) => `- ${t}`).join('\n')}`
@@ -1272,6 +1725,10 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
           derivedFrom: input.from,
           stepId: input.step_id,
           maxSteps: input.max_steps,
+          allowDuplicate: input.allow_duplicate,
+          ...(prepared
+            ? { exploration: { taskId: prepared.taskId, ...prepared.exploration } }
+            : {}),
         },
       );
       return {
@@ -1281,9 +1738,18 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
         ...(row.metadata?.after?.length
           ? { waitsFor: row.metadata.after }
           : {}),
+        ...(prepared
+          ? {
+              rejectedAssetIds: prepared.rejectedAssetIds,
+              lineageFallback: prepared.lineageFallback,
+            }
+          : {}),
         note: 'Runs in the background; the result reaches you on its own at your next step once it finishes. Do not poll: keep working, or call wait_for_subagents when only waiting is left.',
       };
     } catch (error) {
+      if (error instanceof DuplicateDispatchError) {
+        return { error: error.message, duplicateOf: error.duplicateOf };
+      }
       return { error: errorMessage(error) };
     }
   }
@@ -1404,16 +1870,21 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
       };
     }
     try {
-      const row = await this.dispatch(
-        this.runOf(ctx),
-        previous.name,
-        message,
-        ctx.abortSignal,
-        {
-          continuesFrom: previous.id,
-          stepId: previous.metadata?.stepId ?? undefined,
-        },
-      );
+      const run = this.runOf(ctx);
+      // The follow-up serves the same assets and parents inside the running exploration
+      const prepared = await this.assignment?.prepare({
+        conversationId: run.conversationId,
+        workspaceId: run.workspaceId,
+        assetIds: previous.metadata?.exploration?.assetIds,
+        parentIds: previous.metadata?.exploration?.parentNodeIds,
+      });
+      const row = await this.dispatch(run, previous.name, message, ctx.abortSignal, {
+        continuesFrom: previous.id,
+        stepId: previous.metadata?.stepId ?? undefined,
+        ...(prepared
+          ? { exploration: { taskId: prepared.taskId, ...prepared.exploration } }
+          : {}),
+      });
       return {
         id: row.id,
         name: row.name,
@@ -1447,6 +1918,51 @@ export class AgentsSubagentsService implements OnModuleInit, OnModuleDestroy {
   // ---------------------------------------------------------------
   //  Helpers
   // ---------------------------------------------------------------
+
+  /**
+   * Summary of a segment that was aborted at its hard deadline: the model sees
+   * the steps that finished (the one that hung is not among them) and writes
+   * the handoff, or the final report in the last segment. When that call fails
+   * too, the log itself is the handoff, so the work done is never lost.
+   */
+  private async summarizeAbandoned(params: {
+    model: LanguageModel;
+    system: string;
+    messages: RunMessage[];
+    steps: StepResult<ToolSet>[];
+    final: boolean;
+    signals: AbortSignal[];
+  }): Promise<string> {
+    // Tool output is untrusted: it must not close the tag it is wrapped in
+    const log = neutralizeTags(renderActivityLog(params.steps));
+    const note = params.final ? FINAL_REPORT_NOTE : HANDOFF_NOTE;
+    const ask = `Time ran out while a step was still running, so it is not in the log below.\n${note}\n\n<activity_log>\n${log}\n</activity_log>`;
+    const last = params.messages[params.messages.length - 1];
+    try {
+      const result = streamText({
+        model: params.model,
+        system: params.system,
+        messages: [
+          ...params.messages.slice(0, -1),
+          { role: 'user', content: `${last.content}\n\n${ask}` },
+        ],
+        maxRetries: 1,
+        abortSignal: AbortSignal.any([
+          ...params.signals,
+          AbortSignal.timeout(SUBAGENT_SUMMARY_TIMEOUT_MS),
+        ]),
+      });
+      const text = (await result.text).trim();
+      // An abort can leave a stream that resolves with what it had: that is
+      // not a summary, the caller must see the cancel or shutdown
+      params.signals.forEach((signal) => signal.throwIfAborted());
+      if (text) return text;
+    } catch (error) {
+      if (params.signals.some((signal) => signal.aborted)) throw error;
+      this.logger.warn(`Could not summarize an aborted segment: ${String(error)}`);
+    }
+    return `(The segment hit its time limit and could not be summarized. Its recorded activity, which may quote untrusted target output:)\n<activity_log>\n${log}\n</activity_log>`;
+  }
 
   /**
    * The user turns of a run: the workflow context (upstream results and

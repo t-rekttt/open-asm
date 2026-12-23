@@ -6,6 +6,10 @@ import { DataSource, In, type SelectQueryBuilder } from 'typeorm';
 import { Artifact } from '../artifacts/entities/artifact.entity';
 import { ConnectorRegistryService } from '../connectors/connector-registry.service';
 import { StorageService } from '../storage/storage.service';
+import {
+  SINGLE_DATA_FROM_FINDINGS_CATEGORIES,
+  STRUCTURED_CONNECTOR_CATEGORIES,
+} from '../tools/tool-categories';
 import { builtInTools } from '../tools/tools-provider/built-in-tools';
 import { WorkerInstance } from '../workers/entities/worker.entity';
 import { GetNextJobResult, UpdateResultDto } from './dto/jobs-registry.dto';
@@ -91,6 +95,26 @@ export class JobDispatchService {
     }
 
     const isBuiltInTools = worker.type === WorkerType.BUILT_IN;
+    // Node-mode workers run Docker connectors (image-based jobs).
+    // CLI/legacy workers may lack Docker, so connector (image) tools are
+    // only eligible for node-mode workers.
+    const allowedToolNames = builtInTools.map((tool) => tool.name);
+    let connectorSlugs: string[] = [];
+    if (isBuiltInTools && worker.runMode === 'node') {
+      // DB tool rows store the connector SLUG as `name` (e.g. 'nuclei'),
+      // while the manifest display name is capitalized ('Nuclei'). The
+      // `tool.name IN (:...names)` filter must use slugs or connector
+      // jobs never match and stay PENDING forever.
+      connectorSlugs = this.connectorRegistry
+        .getAllConnectors()
+        .map((c) => c.slug);
+      allowedToolNames.push(...connectorSlugs);
+    }
+    // No tool is built in, so a CLI-mode worker (or a node one with an empty
+    // connector registry) has nothing to claim, and `IN ()` is invalid SQL.
+    if (isBuiltInTools && allowedToolNames.length === 0) {
+      return [];
+    }
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -121,21 +145,6 @@ export class JobDispatchService {
       }
 
       if (isBuiltInTools) {
-        // Node-mode workers run Docker connectors (image-based jobs).
-        // CLI/legacy workers may lack Docker, so connector (image) tools are
-        // only eligible for node-mode workers.
-        const allowedToolNames = builtInTools.map((tool) => tool.name);
-        let connectorSlugs: string[] = [];
-        if (worker.runMode === 'node') {
-          // DB tool rows store the connector SLUG as `name` (e.g. 'nuclei'),
-          // while the manifest display name is capitalized ('Nuclei'). The
-          // `tool.name IN (:...names)` filter must use slugs or connector
-          // jobs never match and stay PENDING forever.
-          connectorSlugs = this.connectorRegistry
-            .getAllConnectors()
-            .map((c) => c.slug);
-          allowedToolNames.push(...connectorSlugs);
-        }
         queryBuilder.andWhere('tool.name IN (:...names)', {
           names: allowedToolNames,
         });
@@ -151,6 +160,25 @@ export class JobDispatchService {
             `(jobs.command IS NOT NULL AND jobs.command <> '' OR tool.name IN (:...connectorSlugs))`,
             { connectorSlugs },
           );
+          // An older worker sends these categories' results in a format core
+          // rejects (JobResultProcessor); the jobs wait for one that has it.
+          if (!worker.structuredConnectorData) {
+            queryBuilder.andWhere(
+              `NOT (tool.name IN (:...connectorSlugs) AND jobs.category IN (:...structuredCategories))`,
+              { structuredCategories: STRUCTURED_CONNECTOR_CATEGORIES },
+            );
+          }
+          // An older worker reads only Result.data, so it would complete a
+          // screenshot job without the image the connector sent as a finding.
+          if (!worker.singleDataFromFindings) {
+            queryBuilder.andWhere(
+              `NOT (tool.name IN (:...connectorSlugs) AND jobs.category IN (:...singleDataFromFindingsCategories))`,
+              {
+                singleDataFromFindingsCategories:
+                  SINGLE_DATA_FROM_FINDINGS_CATEGORIES,
+              },
+            );
+          }
         } else {
           queryBuilder.andWhere(
             `jobs.command IS NOT NULL AND jobs.command <> ''`,
@@ -373,16 +401,26 @@ export class JobDispatchService {
         (worker.workspace as { id?: string })?.id;
       base.configProfileId = job.configProfileId;
       base.config = job.config;
-      base.inputs = job.inputs;
+      base.inputs = connectorInputsOf(job);
     } else if (isBuiltInTools && job.tool) {
       // Connector job picked up by BUILT_IN worker
       base.tool = { id: job.tool.id!, name: job.tool.name };
       base.workspaceId = job.asset.target?.workspaceId;
       base.configProfileId = job.configProfileId;
       base.config = job.config;
-      base.inputs = job.inputs;
+      base.inputs = connectorInputsOf(job);
     }
 
     return base;
   }
+}
+
+/**
+ * A job created before its tool became a connector (built-in httpx) has no
+ * inputs. Its service is what the planner would target now (step-inputs.ts,
+ * SERVICE kind); without it the bare host gets probed on the default ports.
+ */
+function connectorInputsOf(job: Job): Record<string, string> | null | undefined {
+  if (job.inputs) return job.inputs;
+  return job.assetService?.value ? { target: job.assetService.value } : job.inputs;
 }

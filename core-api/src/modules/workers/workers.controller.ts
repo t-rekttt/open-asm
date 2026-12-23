@@ -133,8 +133,16 @@ export class WorkersController {
   @Public()
   @Post('join')
   join(@Body() dto: WorkerJoinDto) {
-    // gRPC-only: an HTTP worker never routes through upstream proxies
-    return this.workersService.join({ ...dto, upstreamProxy: undefined });
+    // gRPC-only: an HTTP worker never routes through upstream proxies, and
+    // the connector-result and browser capabilities describe what the gRPC
+    // worker does.
+    return this.workersService.join({
+      ...dto,
+      upstreamProxy: undefined,
+      structuredConnectorData: undefined,
+      singleDataFromFindings: undefined,
+      obscuraBrowser: undefined,
+    });
   }
 
   @Doc({
@@ -148,7 +156,7 @@ export class WorkersController {
       getWorkspaceId: true,
     },
   })
-  @WorkspaceAccess('workspace.apikey')
+  @WorkspaceAccess('worker.write')
   @Post('join-keys')
   createJoinKey(
     @WorkspaceId() workspaceId: string,
@@ -168,7 +176,7 @@ export class WorkersController {
       getWorkspaceId: true,
     },
   })
-  @WorkspaceAccess('workspace.apikey')
+  @WorkspaceAccess('worker.write')
   @Post('join-keys/:id/rotate')
   rotateJoinKey(
     @Param('id', ParseUUIDPipe) id: string,
@@ -189,7 +197,7 @@ export class WorkersController {
       getWorkspaceId: true,
     },
   })
-  @WorkspaceAccess('workspace.apikey')
+  @WorkspaceAccess('worker.write')
   @Delete('join-keys/:id')
   async revokeJoinKey(
     @Param('id', ParseUUIDPipe) id: string,
@@ -329,10 +337,13 @@ export class WorkersController {
       encryptionPublicKey?: Buffer;
       runningJobIds?: string[];
       upstreamProxy?: boolean;
+      structuredConnectorData?: boolean;
+      singleDataFromFindings?: boolean;
+      obscuraBrowser?: boolean;
     },
     grpcMetadata: Metadata,
     call: GrpcCall,
-  ): Promise<{ workerId: string; workerToken: string }> {
+  ): Promise<{ workerId: string; workerToken: string; preinstalledImages: string[] }> {
     const forwardedFor = grpcMetadata?.get('x-forwarded-for')?.[0];
     const ipAddress = resolveClientIp(
       peerIp(call?.getPeer?.()),
@@ -347,6 +358,9 @@ export class WorkersController {
         metadata: requests.metadata,
         encryptionPublicKey: requests.encryptionPublicKey,
         upstreamProxy: requests.upstreamProxy,
+        structuredConnectorData: requests.structuredConnectorData,
+        singleDataFromFindings: requests.singleDataFromFindings,
+        obscuraBrowser: requests.obscuraBrowser,
         ipAddress,
       },
       { runningJobIds: requests.runningJobIds },
@@ -355,6 +369,7 @@ export class WorkersController {
     return {
       workerId: worker.id,
       workerToken: worker.token,
+      preinstalledImages: this.workersService.preinstalledConnectorImages(),
     };
   }
 
