@@ -26,6 +26,7 @@ WORKDIR /app
 
 # Copy workspace config first for dependency resolution
 COPY pnpm-workspace.yaml .npmrc package.json pnpm-lock.yaml ./
+COPY patches/ ./patches/
 COPY core-api/package.json ./core-api/
 COPY console/package.json ./console/
 

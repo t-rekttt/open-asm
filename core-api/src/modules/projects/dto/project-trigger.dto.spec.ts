@@ -24,6 +24,9 @@ describe('UpdateProjectTriggerDto', () => {
     ['*/99 * * * *'],
     ['0 0 * * 0,7'],
     ['5 4 * * 1-5/2'],
+    // Lists may overlap; patches/bullmq merges them for cron-parser 5
+    ['0 0 * * 1-5,3'],
+    [`${Array.from({ length: 60 }, (_, i) => i).join(',')} * * * *`],
   ])('accepts cron "%s"', async (cron) => {
     const dto = plainToInstance(UpdateProjectTriggerDto, { cron });
     const errors = await validate(dto);
@@ -40,6 +43,9 @@ describe('UpdateProjectTriggerDto', () => {
     ['0 0 32 * *'],
     ['1/5 * * * *'],
     ['5-1 * * * *'],
+    [`${Array(61).fill('*').join(',')} * * * *`],
+    [`0 0 * * ${Array(100_000).fill('*').join(',')}`],
+    [`0 0 * * 1${' '.repeat(2000)}`],
   ])('rejects cron "%s"', async (cron) => {
     const dto = plainToInstance(UpdateProjectTriggerDto, { cron });
     const errors = await validate(dto);

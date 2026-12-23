@@ -1,0 +1,208 @@
+diff --git a/dist/cjs/classes/job-scheduler.js b/dist/cjs/classes/job-scheduler.js
+index bfc0d5a..d28e016 100644
+--- a/dist/cjs/classes/job-scheduler.js
++++ b/dist/cjs/classes/job-scheduler.js
+@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.defaultRepeatStrategy = exports.JobScheduler = void 0;
+ const tslib_1 = require("tslib");
+ const cron_parser_1 = require("cron-parser");
++const normalize_cron_pattern_1 = require("../utils/normalize-cron-pattern");
+ const job_1 = require("./job");
+ const queue_base_1 = require("./queue-base");
+ const enums_1 = require("../enums");
+@@ -254,7 +255,7 @@ const defaultRepeatStrategy = (millis, opts) => {
+     const dateFromMillis = new Date(millis);
+     const startDate = opts.startDate && new Date(opts.startDate);
+     const currentDate = startDate > dateFromMillis ? startDate : dateFromMillis;
+-    const interval = (0, cron_parser_1.parseExpression)(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = cron_parser_1.CronExpressionParser.parse((0, normalize_cron_pattern_1.normalizeCronPattern)(pattern), Object.assign(Object.assign({}, opts), { currentDate }));
+     try {
+         if (opts.immediately) {
+             return new Date().getTime();
+diff --git a/dist/cjs/classes/repeat.js b/dist/cjs/classes/repeat.js
+index 0193bb0..23edde3 100644
+--- a/dist/cjs/classes/repeat.js
++++ b/dist/cjs/classes/repeat.js
+@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.getNextMillis = exports.Repeat = void 0;
+ const tslib_1 = require("tslib");
+ const cron_parser_1 = require("cron-parser");
++const normalize_cron_pattern_1 = require("../utils/normalize-cron-pattern");
+ const crypto_1 = require("crypto");
+ const queue_base_1 = require("./queue-base");
+ class Repeat extends queue_base_1.QueueBase {
+@@ -187,7 +188,7 @@ const getNextMillis = (millis, opts) => {
+     const currentDate = opts.startDate && new Date(opts.startDate) > new Date(millis)
+         ? new Date(opts.startDate)
+         : new Date(millis);
+-    const interval = (0, cron_parser_1.parseExpression)(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = cron_parser_1.CronExpressionParser.parse((0, normalize_cron_pattern_1.normalizeCronPattern)(pattern), Object.assign(Object.assign({}, opts), { currentDate }));
+     try {
+         if (opts.immediately) {
+             return new Date().getTime();
+diff --git a/dist/cjs/utils/normalize-cron-pattern.js b/dist/cjs/utils/normalize-cron-pattern.js
+new file mode 100644
+index 0000000..c16d8ab
+--- /dev/null
++++ b/dist/cjs/utils/normalize-cron-pattern.js
+@@ -0,0 +1,49 @@
++"use strict";
++Object.defineProperty(exports, "__esModule", { value: true });
++exports.normalizeCronPattern = void 0;
++/**
++ * cron-parser 5 rejects a list that names a value twice ("1-5,3") or is longer
++ * than 1024 characters; cron-parser 4 accepted both, and schedules stored in
++ * Redis may contain them. Rewrites such lists as their distinct values.
++ */
++const FIELD_RANGES = [[0, 59], [0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
++const normalizeCronPattern = (pattern) => {
++    if (typeof pattern !== 'string' || !pattern.includes(',')) {
++        return pattern;
++    }
++    const fields = pattern.trim().split(/\s+/);
++    if (fields.length < 5 || fields.length > 6) {
++        return pattern;
++    }
++    const ranges = FIELD_RANGES.slice(6 - fields.length);
++    return fields
++        .map((field, index) => {
++        if (!field.includes(',')) {
++            return field;
++        }
++        const [min, max] = ranges[index];
++        const values = new Set();
++        for (const part of field.split(',')) {
++            const match = /^(?:(\*)|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(part);
++            // Names, "#", "L", "5/10": left for cron-parser to judge
++            if (!match || (match[4] && !match[1] && !match[3])) {
++                return field;
++            }
++            const from = match[1] ? min : Number(match[2]);
++            const to = match[1] ? max : Number(match[3] || match[2]);
++            const step = match[4] ? Number(match[4]) : 1;
++            if (from < min || to > max || to < from || step < 1) {
++                return field;
++            }
++            for (let value = from; value <= to; value += step) {
++                values.add(max === 7 ? value % 7 : value);
++            }
++        }
++        const size = max === 7 ? 7 : max - min + 1;
++        return values.size === size
++            ? '*'
++            : [...values].sort((a, b) => a - b).join(',');
++    })
++        .join(' ');
++};
++exports.normalizeCronPattern = normalizeCronPattern;
+diff --git a/dist/esm/classes/job-scheduler.js b/dist/esm/classes/job-scheduler.js
+index 1b37787..6f77ea0 100644
+--- a/dist/esm/classes/job-scheduler.js
++++ b/dist/esm/classes/job-scheduler.js
+@@ -1,5 +1,6 @@
+ import { __rest } from "tslib";
+-import { parseExpression } from 'cron-parser';
++import { CronExpressionParser } from 'cron-parser';
++import { normalizeCronPattern } from '../utils/normalize-cron-pattern';
+ import { Job } from './job';
+ import { QueueBase } from './queue-base';
+ import { SpanKind, TelemetryAttributes } from '../enums';
+@@ -250,7 +251,7 @@ export const defaultRepeatStrategy = (millis, opts) => {
+     const dateFromMillis = new Date(millis);
+     const startDate = opts.startDate && new Date(opts.startDate);
+     const currentDate = startDate > dateFromMillis ? startDate : dateFromMillis;
+-    const interval = parseExpression(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = CronExpressionParser.parse(normalizeCronPattern(pattern), Object.assign(Object.assign({}, opts), { currentDate }));
+     try {
+         if (opts.immediately) {
+             return new Date().getTime();
+diff --git a/dist/esm/classes/repeat.js b/dist/esm/classes/repeat.js
+index b91a740..e05f51e 100644
+--- a/dist/esm/classes/repeat.js
++++ b/dist/esm/classes/repeat.js
+@@ -1,5 +1,6 @@
+ import { __rest } from "tslib";
+-import { parseExpression } from 'cron-parser';
++import { CronExpressionParser } from 'cron-parser';
++import { normalizeCronPattern } from '../utils/normalize-cron-pattern';
+ import { createHash } from 'crypto';
+ import { QueueBase } from './queue-base';
+ export class Repeat extends QueueBase {
+@@ -183,7 +184,7 @@ export const getNextMillis = (millis, opts) => {
+     const currentDate = opts.startDate && new Date(opts.startDate) > new Date(millis)
+         ? new Date(opts.startDate)
+         : new Date(millis);
+-    const interval = parseExpression(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = CronExpressionParser.parse(normalizeCronPattern(pattern), Object.assign(Object.assign({}, opts), { currentDate }));
+     try {
+         if (opts.immediately) {
+             return new Date().getTime();
+diff --git a/dist/esm/interfaces/repeat-options.d.ts b/dist/esm/interfaces/repeat-options.d.ts
+index c87919d..4d3061f 100644
+--- a/dist/esm/interfaces/repeat-options.d.ts
++++ b/dist/esm/interfaces/repeat-options.d.ts
+@@ -1,4 +1,12 @@
+-import { ParserOptions } from 'cron-parser';
++/** cron-parser 4's option type without `utc`, which cron-parser 5 ignores (use `tz: 'UTC'`). */
++interface ParserOptions {
++    currentDate?: Date | string | number;
++    startDate?: Date | string | number;
++    endDate?: Date | string | number;
++    iterator?: boolean;
++    tz?: string;
++    nthDayOfWeek?: number;
++}
+ /**
+  * Settings for repeatable jobs
+  *
+diff --git a/dist/esm/utils/normalize-cron-pattern.js b/dist/esm/utils/normalize-cron-pattern.js
+new file mode 100644
+index 0000000..6933551
+--- /dev/null
++++ b/dist/esm/utils/normalize-cron-pattern.js
+@@ -0,0 +1,45 @@
++/**
++ * cron-parser 5 rejects a list that names a value twice ("1-5,3") or is longer
++ * than 1024 characters; cron-parser 4 accepted both, and schedules stored in
++ * Redis may contain them. Rewrites such lists as their distinct values.
++ */
++const FIELD_RANGES = [[0, 59], [0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
++export const normalizeCronPattern = (pattern) => {
++    if (typeof pattern !== 'string' || !pattern.includes(',')) {
++        return pattern;
++    }
++    const fields = pattern.trim().split(/\s+/);
++    if (fields.length < 5 || fields.length > 6) {
++        return pattern;
++    }
++    const ranges = FIELD_RANGES.slice(6 - fields.length);
++    return fields
++        .map((field, index) => {
++        if (!field.includes(',')) {
++            return field;
++        }
++        const [min, max] = ranges[index];
++        const values = new Set();
++        for (const part of field.split(',')) {
++            const match = /^(?:(\*)|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(part);
++            // Names, "#", "L", "5/10": left for cron-parser to judge
++            if (!match || (match[4] && !match[1] && !match[3])) {
++                return field;
++            }
++            const from = match[1] ? min : Number(match[2]);
++            const to = match[1] ? max : Number(match[3] || match[2]);
++            const step = match[4] ? Number(match[4]) : 1;
++            if (from < min || to > max || to < from || step < 1) {
++                return field;
++            }
++            for (let value = from; value <= to; value += step) {
++                values.add(max === 7 ? value % 7 : value);
++            }
++        }
++        const size = max === 7 ? 7 : max - min + 1;
++        return values.size === size
++            ? '*'
++            : [...values].sort((a, b) => a - b).join(',');
++    })
++        .join(' ');
++};

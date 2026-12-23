@@ -69,6 +69,7 @@ All routes use `@WorkspaceAccess`:
 
 - `ProjectTriggersService.onApplicationBootstrap` runs `reconcileSchedulers`, which removes **every** scheduler in the queue that is not an enabled cron trigger in the connected database. A boot against another database on the same Redis (an e2e or branch run) wipes the real schedules. Give such runs their own Redis db.
 - Do not rename the queue value `asset-groups-workflow-schedule`: reconciliation would register everything on the new queue and nothing would clear the old one.
+- Cron input is validated by `dto/cron-schedule.validator.ts` (also used by reports and integrations). It caps list entries per field and the total length, because the parser expands every entry. `patches/bullmq@5.81.6.patch` runs bullmq 5 on cron-parser 5 and merges overlapping lists (`1-5,3`), which cron-parser 5 alone rejects; a bullmq bump has to carry or drop the patch.
 - `CreateProjectDto.schedule` is the pre-`on` single cron. It is ignored when `on` is given.
 - A connector secret the client sends back unchanged (stored ciphertext or its mask) keeps the stored value in `buildToolJobs`.
 

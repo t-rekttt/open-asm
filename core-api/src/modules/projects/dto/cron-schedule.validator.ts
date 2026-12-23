@@ -17,6 +17,9 @@ const FIELD_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0, 7], // day of week
 ];
 
+/** Longer than any useful 5-field expression; the parser's own limit too. */
+const MAX_SCHEDULE_LENGTH = 1024;
+
 /**
  * Validates a single cron field: a star, a step variant (star or range
  * followed by "/n"), a plain value, a range "a-b", or a comma-separated
@@ -26,7 +29,12 @@ const FIELD_RANGES: ReadonlyArray<readonly [number, number]> = [
  */
 function isCronField(field: string, min: number, max: number): boolean {
   if (field === '*') return true;
-  for (const part of field.split(',')) {
+  // Each list entry is expanded in full by the parser, so an unbounded list
+  // ("*,*,*,...") costs seconds of CPU and hundreds of MB. More entries than
+  // the field has values are always redundant.
+  const parts = field.split(',', max - min + 2);
+  if (parts.length > max - min + 1) return false;
+  for (const part of parts) {
     const stepMatch = part.match(/^(.+)\/(\d+)$/);
     const base = stepMatch ? stepMatch[1] : part;
     const step = stepMatch ? Number(stepMatch[2]) : 1;
@@ -50,6 +58,7 @@ function isCronField(field: string, min: number, max: number): boolean {
 /** Accepts a 5-field cron expression or the literal "disabled". */
 export function isValidCronSchedule(value: string): boolean {
   if (value === 'disabled') return true;
+  if (value.length > MAX_SCHEDULE_LENGTH) return false;
   const fields = value.trim().split(/\s+/);
   if (fields.length !== 5) return false;
   return fields.every((field, index) => {

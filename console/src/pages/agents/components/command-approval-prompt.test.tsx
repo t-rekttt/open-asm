@@ -87,7 +87,7 @@ describe('CommandApprovalPrompt', () => {
     const feedback = screen.getByPlaceholderText(
       'Tell the agent what to do instead',
     );
-    const firstOption = screen.getByRole('button', { name: '1 Yes' });
+    const firstOption = screen.getByRole('button', { name: /^1\s*Yes$/ });
 
     fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
     expect(feedback).toHaveFocus();
@@ -101,7 +101,7 @@ describe('CommandApprovalPrompt', () => {
     const feedback = screen.getByPlaceholderText(
       'Tell the agent what to do instead',
     );
-    const yes = screen.getByRole('button', { name: '1 Yes' });
+    const yes = screen.getByRole('button', { name: /^1\s*Yes$/ });
 
     fireEvent.focus(feedback);
     fireEvent.change(feedback, { target: { value: 'use a safer command' } });
