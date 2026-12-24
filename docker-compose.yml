@@ -40,8 +40,12 @@ services:
     env_file:
       - ./core-api/.env
     ports:
-      - '6276:6276'
-      - '16276:16276'
+      # Loopback by default. The worker and the console reach the API over the
+      # `oasm` network, and browsers go through the console, so nothing outside
+      # this host needs these ports unless a worker runs on another machine:
+      # then set OASM_GRPC_BIND and serve TLS (GRPC_TLS_*, core-api/.env).
+      - '${OASM_API_BIND:-127.0.0.1}:6276:6276'
+      - '${OASM_GRPC_BIND:-127.0.0.1}:16276:16276'
     environment:
       - POSTGRES_HOST=postgres
       - REDIS_URL=redis://:${REDIS_PASSWORD:-password}@redis:6379/0

@@ -2,6 +2,19 @@
 
 Notes for operators moving an existing install to a new release. Read the section for every release you skip over.
 
+## Ports, storage proxy and job deadlines
+
+**Before you upgrade**
+
+- **Remote workers need an opt-in.** `docker-compose.yml` now publishes ports 6276 and 16276 on `127.0.0.1` only. If a worker runs on another machine, set `OASM_GRPC_BIND` in `core-api/.env` (e.g. `0.0.0.0`) and serve TLS on it with `GRPC_TLS_CERT_FILE` and `GRPC_TLS_KEY_FILE`; otherwise that worker cannot connect after the upgrade. Mount the certificate files into the `core-api` container. If you call the API on port 6276 from another machine, set `OASM_API_BIND` too, or use the console's `/api`.
+
+**After you upgrade**
+
+- **Content Security Policy.** The console now sends one. Scripts load only from the console itself. With storage in absolute mode (`STORAGE_URL_BASE` empty) the bucket must be served over https, or uploads and report previews are blocked.
+- **Storage proxy.** `/api/storage/` on the console answers only signed object requests and the two public buckets. The storage server's admin API and console are not reachable through it; use port 9001 on the host.
+- **Stuck jobs fail.** A claimed job that reports nothing within its connector's timeout plus 6 hours is failed with "The worker did not report a result before the job deadline", and its run goes on. It used to stay in progress forever.
+- **Retries keep the run open.** A failed job with retries left goes back to pending at once and runs again after about a minute, so a run is reported as failed only after the last try.
+
 ## screenshot becomes a connector
 
 `screenshot` is a preinstalled connector now, like subfinder, httpx and naabu. It renders pages in the Obscura headless browser inside a container (image `ghcr.io/oasm-platform/connector-obscura`) instead of the worker's own Chromium. No tool is built in any more. The AI agent's browser moves to the same image: the worker image no longer contains Chromium, and each agent browser runs as its own Obscura container. Details: [Screenshot connector](worker/screenshot.md), [Agent Browser](worker/browser.md).
