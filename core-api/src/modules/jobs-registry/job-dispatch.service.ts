@@ -1,4 +1,4 @@
-import { MAX_JOB_CLAIM_SIZE, WORKER_CLAIM_CACHE_MS } from '@/common/constants/app.constants';
+import { JOB_RETRY_DELAY_MS, MAX_JOB_CLAIM_SIZE, WORKER_CLAIM_CACHE_MS } from '@/common/constants/app.constants';
 import { ArtifactSource, ArtifactStatus, JobStatus, WorkerScope, WorkerType } from '@/common/enums/enum';
 import { NotFoundError } from '@/common/errors/domain.errors';
 import { Injectable, Logger } from '@nestjs/common';
@@ -129,6 +129,13 @@ export class JobDispatchService {
         .leftJoin('jobs.jobHistory', 'jobHistory')
         .addSelect('jobHistory.id')
         .where('jobs.status = :status', { status: JobStatus.PENDING })
+        // A retried job waits out JOB_RETRY_DELAY_MS since its last claim.
+        // `pickJobAt` has no time zone, so it is only ever compared to a Date
+        // sent the way it was written.
+        .andWhere(
+          '(jobs.retryCount = 0 OR jobs.pickJobAt IS NULL OR jobs.pickJobAt < :retryBefore)',
+          { retryBefore: new Date(Date.now() - JOB_RETRY_DELAY_MS) },
+        )
         // A banned workspace's jobs stay pending; same rule as isWorkspaceBanned
         // (flagged and not past banExpires, a date read as UTC midnight), as SQL.
         // Wrapped in double quotes: the UTC literal needs single quotes.
@@ -390,6 +397,7 @@ export class JobDispatchService {
       command: job.command,
       asset: job.asset,
       jobHistoryId: job.jobHistory?.id,
+      retryCount: job.retryCount,
     };
 
     // Connector support: include tool metadata for non-built-in workers

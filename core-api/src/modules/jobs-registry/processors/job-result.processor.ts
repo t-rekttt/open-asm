@@ -363,7 +363,8 @@ export class JobResultProcessor extends WorkerHost {
 
         // A permanently failed job is a terminal outcome for its step: let the
         // engine skip the dependents and finish the run (previously a failed
-        // step left the run "incomplete" forever).
+        // step left the run "incomplete" forever). A job with retries left is
+        // PENDING again by now, which keeps its step and its run open.
         await this.workflowRunnerService.onJobTerminal(job);
 
         // Final failure: delete the result file

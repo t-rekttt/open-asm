@@ -1112,9 +1112,28 @@ describe('JobsRegistryService', () => {
   });
 
   describe('handleJobError', () => {
-    const failing = { id: 'j1', retryCount: 0 } as Job;
+    const failing = { id: 'j1', retryCount: JOB_MAX_RETRIES - 1 } as Job;
 
-    it('fails the job only while it is still in progress and logs the error', async () => {
+    it('requeues a job with retries left at once, so its run stays open', async () => {
+      mockJobRepository.update.mockClear();
+      mockJobErrorLogRepository.findOne.mockResolvedValue(null);
+
+      await service.handleJobError(
+        { jobId: 'j1', data: {} as UpdateResultDto['data'] },
+        { id: 'j1', retryCount: 0 } as Job,
+        new Error('connection reset'),
+      );
+
+      expect(mockJobRepository.update).toHaveBeenCalledWith(
+        { id: 'j1', status: JobStatus.IN_PROGRESS },
+        { status: JobStatus.PENDING, retryCount: 1 },
+      );
+      expect(mockJobErrorLogRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ logMessage: 'connection reset' }),
+      );
+    });
+
+    it('fails the job for good on its last try, only while it is still in progress, and logs the error', async () => {
       mockJobRepository.update.mockClear();
       mockJobErrorLogRepository.findOne.mockResolvedValue(null);
 
@@ -1126,7 +1145,7 @@ describe('JobsRegistryService', () => {
 
       expect(mockJobRepository.update).toHaveBeenCalledWith(
         { id: 'j1', status: JobStatus.IN_PROGRESS },
-        expect.objectContaining({ status: JobStatus.FAILED }),
+        { status: JobStatus.FAILED, retryCount: JOB_MAX_RETRIES },
       );
       expect(mockJobErrorLogRepository.save).toHaveBeenCalledWith(
         expect.objectContaining({

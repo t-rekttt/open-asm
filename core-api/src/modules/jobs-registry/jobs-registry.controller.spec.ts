@@ -145,6 +145,7 @@ describe('JobsRegistryController', () => {
         getNextJob: jest.fn(),
         getNextJobs: jest.fn(),
         failUndispatchableJob: jest.fn(),
+        handleJobError: jest.fn().mockResolvedValue(undefined),
       };
       mockConnectorRegistry = {
         getConnector: jest.fn(),
@@ -824,7 +825,7 @@ describe('JobsRegistryController', () => {
           expect(opened).not.toHaveProperty('upstream');
         });
 
-        it('fails the whole call when the proxies cannot be read', async () => {
+        it('sends no job and requeues each one when the proxies cannot be read', async () => {
           makeCapable();
           useNessusConnector();
           mockDispatch.enabledForDispatch.mockRejectedValue(new Error('decrypt failed'));
@@ -833,10 +834,39 @@ describe('JobsRegistryController', () => {
             connectorJob({ id: 'job-2' }),
           ]);
 
-          await expect(
-            grpc.nextBatch({ id: 'worker-1', limit: 2 }, metadata),
-          ).rejects.toThrow('decrypt failed');
+          const { values } = await grpc.nextBatch({ id: 'worker-1', limit: 2 }, metadata);
+
+          expect(values).toEqual([]);
           expect(sealJobSecrets).not.toHaveBeenCalled();
+          expect(mockJobsRegistryService.handleJobError).toHaveBeenCalledTimes(2);
+          // The cause may name internals: it never reaches the job's error log
+          for (const [, , error] of mockJobsRegistryService.handleJobError.mock.calls) {
+            expect((error as Error).message).not.toContain('decrypt failed');
+          }
+        });
+
+        it('still sends the rest of a claim when one job cannot be prepared', async () => {
+          mockGate.hasEnabledProxies.mockImplementation((workspaceId: string) =>
+            workspaceId === 'ws-broken'
+              ? Promise.reject(new Error('db down'))
+              : Promise.resolve(false),
+          );
+          useNessusConnector();
+          mockJobsRegistryService.getNextJobs.mockResolvedValue([
+            connectorJob({ id: 'job-1', workspaceId: 'ws-broken', jobHistoryId: 'run-1', retryCount: 2 }),
+            connectorJob({ id: 'job-2' }),
+          ]);
+          // Requeueing fails too: the other job must still go out
+          mockJobsRegistryService.handleJobError.mockRejectedValue(new Error('db down'));
+
+          const { values } = await grpc.nextBatch({ id: 'worker-1', limit: 2 }, metadata);
+
+          expect(values.map((job: Record<string, unknown>) => job.id)).toEqual(['job-2']);
+          expect(mockJobsRegistryService.handleJobError).toHaveBeenCalledWith(
+            expect.objectContaining({ jobId: 'job-1' }),
+            { id: 'job-1', retryCount: 2 },
+            expect.any(Error),
+          );
         });
 
         it('dispatch re-reads capability and denies a worker whose cached entity is stale', async () => {

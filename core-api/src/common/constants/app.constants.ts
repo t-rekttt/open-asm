@@ -203,6 +203,24 @@ export const TIMELINE_LOOKBACK_DAYS = 30;
 export const JOB_MAX_RETRIES = 4;
 
 /**
+ * HTTP/2 pings on worker connections. A worker that loses power or network
+ * closes nothing, so its `Alive` stream looked open, and kept `lastSeenAt`
+ * fresh, until TCP gave up many minutes later. With these it is dropped after
+ * about 40 seconds and the stale-worker sweep releases its jobs.
+ */
+export const GRPC_KEEPALIVE = {
+  keepaliveTimeMs: 30_000,
+  keepaliveTimeoutMs: 10_000,
+};
+
+/**
+ * How long a retried job waits after its previous claim before it can be
+ * claimed again. A failure requeues the job at once, so without it a job that
+ * fails in a second would spend every retry in a few seconds.
+ */
+export const JOB_RETRY_DELAY_MS = 60_000;
+
+/**
  * Cap on the running jobs returned per worker detail response. The console
  * polls that endpoint, so the payload is bounded on purpose; `currentJobsCount`
  * still reports the true total.
@@ -237,6 +255,25 @@ export const JOB_PENDING_EXPIRY_BATCH = 1_000;
 
 /** `job_error_log` message of a job the pending-expiry sweep cancelled. */
 export const JOB_PENDING_EXPIRY_REASON = 'No eligible worker claimed this job';
+
+/**
+ * How long past its connector's own timeout a claimed job may stay in progress
+ * (6 hours). The worker enforces `timeoutSeconds` only once the container runs,
+ * so this has to cover what comes before and after it: the wait for a free
+ * container slot (unbounded while the pool drains), the image pull and the
+ * result queue.
+ */
+export const JOB_RUNNING_GRACE_SECONDS = 6 * 60 * 60;
+
+/** Timeout assumed for a job whose tool is not in the connector manifest (24 hours). */
+export const JOB_RUNNING_DEFAULT_TIMEOUT_SECONDS = 24 * 60 * 60;
+
+/** Jobs failed per statement by the running-expiry sweep. */
+export const JOB_RUNNING_EXPIRY_BATCH = 1_000;
+
+/** `job_error_log` message of a job the running-expiry sweep failed. */
+export const JOB_RUNNING_EXPIRY_REASON =
+  'The worker did not report a result before the job deadline';
 
 // --- Event bus -------------------------------------------------------------
 

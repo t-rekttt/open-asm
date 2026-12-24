@@ -51,6 +51,8 @@ export interface GetNextJobResult extends GetNextJobResponseDto {
   inputs?: Record<string, string> | null;
   /** The job's run, for `WorkflowRunnerService.onJobTerminal` after a dispatch failure. */
   jobHistoryId?: string;
+  /** Failures so far, for `JobsRegistryService.handleJobError`. */
+  retryCount?: number;
 }
 
 export class WorkerIdParams {

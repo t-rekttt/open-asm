@@ -16,6 +16,7 @@ import { isLocalEnv } from './common/config/runtime-env';
 import {
   DEFAULT_GRPC_PORT,
   DEFAULT_PORT,
+  GRPC_KEEPALIVE,
 } from './common/constants/app.constants';
 import {
   assertDeploymentSecrets,
@@ -92,6 +93,7 @@ async function bootstrap() {
       },
       maxReceiveMessageLength: 64 * 1024 * 1024,
       maxSendMessageLength: 64 * 1024 * 1024,
+      keepalive: GRPC_KEEPALIVE,
     },
   });
 

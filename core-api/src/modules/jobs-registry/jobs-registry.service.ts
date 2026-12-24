@@ -716,7 +716,15 @@ export class JobsRegistryService {
     });
   }
 
+  /**
+   * Records a job's failure. With retries left the job goes straight back to
+   * PENDING, not FAILED: the engine counts a FAILED job as finished, so a run
+   * whose last job was waiting for the stale-worker sweep to requeue it was
+   * closed as failed, and the retry then ran for nothing.
+   * `JOB_RETRY_DELAY_MS` keeps the claim from taking it again at once.
+   */
   public async handleJobError(dto: UpdateResultDto, job: Job, error: Error) {
+    const retryCount = job.retryCount + 1;
     // Conditional write, mirroring the success path: a job that was cancelled
     // (or re-run) while this failure was in flight must KEEP that outcome. A
     // worker legitimately reports an error when its execution is torn down by a
@@ -725,8 +733,9 @@ export class JobsRegistryService {
     const failed = await this.repo.update(
       { id: job.id, status: JobStatus.IN_PROGRESS },
       {
-        status: JobStatus.FAILED,
-        retryCount: job.retryCount + 1,
+        status:
+          retryCount < JOB_MAX_RETRIES ? JobStatus.PENDING : JobStatus.FAILED,
+        retryCount,
       },
     );
 

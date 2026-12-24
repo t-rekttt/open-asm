@@ -1,6 +1,10 @@
 import { hashSecretToken } from '@/common/utils/secret-token.util';
 import {
   JOB_PENDING_EXPIRY_REASON,
+  JOB_RETRY_DELAY_MS,
+  JOB_RUNNING_DEFAULT_TIMEOUT_SECONDS,
+  JOB_RUNNING_EXPIRY_REASON,
+  JOB_RUNNING_GRACE_SECONDS,
   WORKER_TIMEOUT,
 } from '@/common/constants/app.constants';
 import {
@@ -18,6 +22,7 @@ import { JobHistory } from '@/modules/jobs-registry/entities/job-history.entity'
 import { Job } from '@/modules/jobs-registry/entities/job.entity';
 import { JobDispatchService } from '@/modules/jobs-registry/job-dispatch.service';
 import { JobPendingExpiryService } from '@/modules/jobs-registry/job-pending-expiry.service';
+import { JobRunningExpiryService } from '@/modules/jobs-registry/job-running-expiry.service';
 import { JobsRegistryService } from '@/modules/jobs-registry/jobs-registry.service';
 import { WorkflowRunnerService } from '@/modules/jobs-registry/workflow-runner.service';
 import {
@@ -725,6 +730,102 @@ describe('Job registry at scale (e2e)', () => {
       expect(
         await dataSource.getRepository(WorkerInstance).existsBy({ id: worker.id }),
       ).toBe(true);
+    });
+  });
+
+  describe('running expiry', () => {
+    it('fails a job past its deadline on an online worker and leaves younger ones', async () => {
+      // Given: an online worker holding one job claimed too long ago and one
+      // claimed just inside the same deadline
+      const worker = await createWorker();
+      const [stuck, running] = await createPendingJobs(2);
+      const repo = dataSource.getRepository(Job);
+      const deadlineMs =
+        (JOB_RUNNING_DEFAULT_TIMEOUT_SECONDS + JOB_RUNNING_GRACE_SECONDS) * 1000;
+      const claimed = { status: JobStatus.IN_PROGRESS, workerId: worker.id };
+      await repo.update(stuck.id, {
+        ...claimed,
+        pickJobAt: new Date(Date.now() - deadlineMs - 60_000),
+      });
+      await repo.update(running.id, {
+        ...claimed,
+        pickJobAt: new Date(Date.now() - deadlineMs + 60_000),
+      });
+
+      // When
+      await app.app.get(JobRunningExpiryService).expireRunningJobs();
+      // The stale-worker sweep must not bring it back
+      await app.app.get(WorkersService).autoCleanupWorkersAndJobs();
+
+      // Then
+      expect(await repo.findOneByOrFail({ id: stuck.id })).toMatchObject({
+        status: JobStatus.FAILED,
+      });
+      expect(await repo.findOneByOrFail({ id: running.id })).toMatchObject({
+        status: JobStatus.IN_PROGRESS,
+      });
+      const logs: { logMessage: string }[] = await dataSource.query(
+        'SELECT "logMessage" FROM job_error_log WHERE "jobId" = $1',
+        [stuck.id],
+      );
+      expect(logs).toEqual([{ logMessage: JOB_RUNNING_EXPIRY_REASON }]);
+    });
+  });
+
+  describe('retry', () => {
+    it('requeues a failed job at once but holds it back from the next claim', async () => {
+      // Given: a job a worker has just claimed
+      const worker = await createWorker();
+      const [created] = await createPendingJobs(1);
+      const dispatch = app.app.get(JobDispatchService);
+      const repo = dataSource.getRepository(Job);
+      const [claimed] = await dispatch.getNextJobs(worker.id, 1);
+      expect(claimed.id).toBe(created.id);
+
+      // When: it fails
+      await app.app.get(JobsRegistryService).handleJobError(
+        { jobId: created.id, data: {} as never },
+        await repo.findOneByOrFail({ id: created.id }),
+        new Error('connection reset'),
+      );
+
+      // Then: pending again, claimable only after the delay
+      expect(await repo.findOneByOrFail({ id: created.id })).toMatchObject({
+        status: JobStatus.PENDING,
+        retryCount: 1,
+      });
+      expect(await dispatch.getNextJobs(worker.id, 1)).toEqual([]);
+      await repo.update(created.id, {
+        pickJobAt: new Date(Date.now() - JOB_RETRY_DELAY_MS - 1_000),
+      });
+      const [again] = await dispatch.getNextJobs(worker.id, 1);
+      expect(again.id).toBe(created.id);
+    });
+
+    it('leaves a failed job of a finished run failed', async () => {
+      // Given: a failed job with retries left in a run that is closed
+      const history = await dataSource
+        .getRepository(JobHistory)
+        .save({ isCompleted: true, jobRunType: JobRunType.MANUAL });
+      const [job] = await createPendingJobs(1);
+      const repo = dataSource.getRepository(Job);
+      await repo.update(job.id, {
+        status: JobStatus.FAILED,
+        retryCount: 1,
+        jobHistory: { id: history.id },
+      });
+
+      try {
+        // When
+        await app.app.get(WorkersService).autoCleanupWorkersAndJobs();
+
+        // Then
+        expect(await repo.findOneByOrFail({ id: job.id })).toMatchObject({
+          status: JobStatus.FAILED,
+        });
+      } finally {
+        await dataSource.getRepository(JobHistory).delete({ id: history.id });
+      }
     });
   });
 

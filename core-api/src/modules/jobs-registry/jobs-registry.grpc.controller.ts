@@ -71,6 +71,10 @@ function packStructFields(record: Record<string, unknown>): Record<string, Recor
   return fields;
 }
 
+/** Error-log text; the cause goes to the server log, it may name internals. */
+const PREPARE_FAILED_REASON =
+  'Not dispatched: the job could not be prepared for the worker';
+
 const VALID_SEVERITIES = new Set<string>(Object.values(Severity));
 
 /** Decrypted job configs of one claim, keyed by what decides them. */
@@ -142,7 +146,7 @@ export class JobsRegistryGrpcController {
       authenticatedWorkerId(this.logger, worker, request.id),
     );
     const mapped = job
-      ? await this.mapJobToGrpcJob(job, worker, new Map(), newProxyStates())
+      ? await this.prepareJob(job, worker, new Map(), newProxyStates())
       : null;
 
     return mapped ?? { id: '', asset: {}, command: '' };
@@ -174,7 +178,7 @@ export class JobsRegistryGrpcController {
     const configs: ResolvedConfigs = new Map();
     const proxies = newProxyStates();
     const mapped = await Promise.all(
-      jobs.map((job) => this.mapJobToGrpcJob(job, worker, configs, proxies)),
+      jobs.map((job) => this.prepareJob(job, worker, configs, proxies)),
     );
 
     return { values: mapped.filter((job) => job !== null) };
@@ -312,12 +316,60 @@ export class JobsRegistryGrpcController {
     reason: string,
   ): Promise<void> {
     await this.jobsRegistryService.failUndispatchableJob(job.id, reason);
+    await this.advanceRunOf(job);
+  }
+
+  private async advanceRunOf(job: GetNextJobResult): Promise<void> {
     await this.workflowRunner.onJobTerminal({
       id: job.id,
       category: job.category,
       jobHistory: job.jobHistoryId ? { id: job.jobHistoryId } : undefined,
       tool: job.tool ? { id: job.tool.id } : undefined,
     } as Job);
+  }
+
+  /**
+   * `mapJobToGrpcJob` for a claim that is already committed. An error there
+   * used to reject the whole call, which left every job of the batch IN_PROGRESS
+   * on a worker that never received them. Now only the job at fault is held
+   * back, and it is requeued like any other failure. Still fail closed: it is
+   * never sent.
+   */
+  private async prepareJob(
+    job: GetNextJobResult,
+    worker: WorkerInstance,
+    configs: ResolvedConfigs,
+    proxies: ProxyStates,
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      return await this.mapJobToGrpcJob(job, worker, configs, proxies);
+    } catch (error) {
+      this.logger.error(
+        `job ${job.id} could not be prepared for worker ${worker.id}: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+      await this.requeueUnprepared(job);
+      return null;
+    }
+  }
+
+  /** Never throws: the rest of the committed claim still has to be sent. */
+  private async requeueUnprepared(job: GetNextJobResult): Promise<void> {
+    try {
+      await this.jobsRegistryService.handleJobError(
+        { jobId: job.id, data: {} as UpdateResultDto['data'] },
+        { id: job.id, retryCount: job.retryCount ?? 0 } as Job,
+        new Error(PREPARE_FAILED_REASON),
+      );
+      await this.advanceRunOf(job);
+    } catch (error) {
+      this.logger.error(
+        `Failed to requeue job ${job.id}: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+    }
   }
 
   private async mapJobToGrpcJob(

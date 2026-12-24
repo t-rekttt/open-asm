@@ -1287,9 +1287,13 @@ export class WorkersService {
    * them up:
    *
    * - IN_PROGRESS jobs whose worker row is gone (the worker died mid-run).
-   * - FAILED jobs that still have retries left.
+   * - FAILED jobs that still have retries left. `handleJobError` requeues those
+   *   itself; this covers rows left FAILED by an earlier release.
    *
-   * Two exclusions are load-bearing:
+   * Three exclusions are load-bearing:
+   *
+   * - A FAILED job of a finished run stays failed: the engine never advances a
+   *   finished run again, so its retry could not change anything.
    *
    * - A job with no asset can never be claimed — `getNextJob` INNER JOINs
    *   `assets`. `persistFailedConfigJob` in the jobs registry writes exactly
@@ -1315,6 +1319,10 @@ export class WorkersService {
           j.status = '${JobStatus.FAILED}'
           AND j."retryCount" < ${JOB_MAX_RETRIES}
           AND j."assetId" IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM job_histories h
+             WHERE h.id = j."jobHistoryId" AND h."isCompleted" = true
+          )
         )
     `);
   }
