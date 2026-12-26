@@ -13,6 +13,7 @@ Notes for operators moving an existing install to a new release. Read the sectio
 - **Content Security Policy.** The console now sends one. Scripts load only from the console itself. With storage in absolute mode (`STORAGE_URL_BASE` empty) the bucket must be served over https, or uploads and report previews are blocked.
 - **Storage proxy.** `/api/storage/` on the console answers only signed object requests and the two public buckets. The storage server's admin API and console are not reachable through it; use port 9001 on the host.
 - **Stuck jobs fail.** A claimed job that reports nothing within its connector's timeout plus 6 hours is failed with "The worker did not report a result before the job deadline", and its run goes on. It used to stay in progress forever.
+- **Custom templates need `WORKER_CONNECTOR_NO_PROXY`.** The worker's egress proxy refuses the object storage as a private address, so custom nuclei templates failed with "download: status 403". `docker-compose.yml` now sets `WORKER_CONNECTOR_NO_PROXY=rustfs` on the worker. With your own compose file, set it to the host in `S3_PUBLIC_ENDPOINT` (else `RUSTFS_ENDPOINT`) and attach that storage to the connector network. A storage with a public address needs nothing.
 - **Retries keep the run open.** A failed job with retries left goes back to pending at once and runs again after about a minute, so a run is reported as failed only after the last try.
 
 ## screenshot becomes a connector

@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -45,6 +46,8 @@ type DockerRuntime struct {
 	egressEnabled bool
 	// dnsResolvers is the OASM_DNS_RESOLVERS value ("host:port,..."), empty = unset.
 	dnsResolvers string
+	// noProxy lists further hosts containers dial directly (WORKER_CONNECTOR_NO_PROXY).
+	noProxy []string
 	// connectorNetworkInternal is the engine's Internal flag of
 	// connectorNetwork, recorded at startup by ConnectorNetworkInternal.
 	connectorNetworkInternal bool
@@ -818,7 +821,7 @@ func (d *DockerRuntime) Create(ctx context.Context, spec JobSpec, opts RuntimeOp
 		execID = generateExecID()
 	}
 	direct := d.goesDirect(spec)
-	env := buildContainerEnv(spec, d.connectorAddr, d.connectorToken, execID, EgressConfig{Addr: d.egressAddr, GrpcHost: d.egressGrpcHost, Enabled: !direct, DNSResolvers: d.dnsResolvers})
+	env := buildContainerEnv(spec, d.connectorAddr, d.connectorToken, execID, EgressConfig{Addr: d.egressAddr, GrpcHost: d.egressGrpcHost, Enabled: !direct, DNSResolvers: d.dnsResolvers, NoProxy: d.noProxy})
 
 	// Container config: image, env, labels for lifecycle management.
 	// oasm.pool_key (normalized image) names pooled containers and lets the
@@ -1374,6 +1377,8 @@ type EgressConfig struct {
 	// DNSResolvers is the comma-separated "host:port" list for
 	// OASM_DNS_RESOLVERS (the worker's WORKER_DNS_RESOLVERS); empty = unset.
 	DNSResolvers string
+	// NoProxy lists further hosts containers dial directly (ParseNoProxy).
+	NoProxy []string
 }
 
 // WithEgressPort derives the egress dial address from the resolved connector
@@ -1440,6 +1445,32 @@ func (d *DockerRuntime) ConfigureEgress(addr, grpcHost string, enabled bool) {
 func (d *DockerRuntime) ConfigureDNSResolvers(resolvers string) {
 	d.dnsResolvers = resolvers
 }
+
+// ConfigureNoProxy sets the hosts connectors dial directly (ParseNoProxy).
+func (d *DockerRuntime) ConfigureNoProxy(hosts []string) {
+	d.noProxy = hosts
+}
+
+// ParseNoProxy parses WORKER_CONNECTOR_NO_PROXY: comma-separated host names or
+// IPs. Wildcards, domain suffixes (a leading dot), CIDRs and URLs are refused,
+// because one of those could take scan traffic off the egress proxy.
+func ParseNoProxy(list string) ([]string, error) {
+	var out []string
+	for _, f := range strings.Split(list, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if _, err := netip.ParseAddr(f); err != nil && !noProxyHost.MatchString(f) {
+			return nil, fmt.Errorf("connector no-proxy %q: want a host name or an IP", f)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// noProxyHost is a plain host name: no wildcard, leading dot, port or path.
+var noProxyHost = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$`)
 
 // buildContainerEnv constructs the env var slice for a connector container.
 // IMPORTANT (Phase 2 warm pool): this env is FIRST-RUN ONLY. A reused idle
@@ -1520,6 +1551,7 @@ func buildContainerEnv(spec JobSpec, connectorAddr, connectorToken, execID strin
 		if egress.GrpcHost != "" {
 			noProxy = append(noProxy, egress.GrpcHost)
 		}
+		noProxy = append(noProxy, egress.NoProxy...)
 		env = append(env, "NO_PROXY="+strings.Join(noProxy, ","), "no_proxy="+strings.Join(noProxy, ","))
 	} else {
 		env = append(env, "WORKER_EGRESS_PROXY=off")

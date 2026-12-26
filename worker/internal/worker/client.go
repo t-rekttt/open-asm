@@ -437,6 +437,11 @@ func Start(ctx context.Context, cfg *config.Config, events chan<- TuiEvent) {
 				mgrInit.SetLogger(log)
 				dockerRT.SetLogger(log)
 				dockerRT.ConfigureDNSResolvers(dnsresolver.Explicit(cfg.DNSResolvers))
+				if noProxy, err := runtime.ParseNoProxy(cfg.ConnectorNoProxy); err != nil {
+					log.Error("WORKER_CONNECTOR_NO_PROXY ignored, those hosts stay behind the egress proxy: %v", err)
+				} else {
+					dockerRT.ConfigureNoProxy(noProxy)
+				}
 				// Per-execution single-use connector auth: the Manager mints a
 				// token per execution (before container creation) and the
 				// connector server validates Register against it.

@@ -44,6 +44,11 @@ type Config struct {
 	EgressPort  int    `mapstructure:"egress_port"`  // internal listener port, default 26277
 	EgressProxy string `mapstructure:"egress_proxy"` // "on" (default) routes containers via the proxy; "off" is the kill switch restoring direct egress
 	EgressAllow string `mapstructure:"egress_allow"` // comma-separated IPs/CIDRs the proxy may dial despite being non-public (on-prem Nessus/Acunetix)
+	// ConnectorNoProxy (WORKER_CONNECTOR_NO_PROXY) lists hosts, comma-separated,
+	// that connector containers dial directly instead of through the egress
+	// proxy: services attached to the connector network itself, such as the
+	// object storage custom templates are downloaded from.
+	ConnectorNoProxy string `mapstructure:"connector_no_proxy"`
 	// EgressTLSIntercept is the operator veto for per-workspace HTTPS
 	// interception of agent host commands; anything but empty or "on" disables.
 	EgressTLSIntercept string `mapstructure:"egress_tls_intercept"`
@@ -141,6 +146,7 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("egress_port", 26277)
 	viper.SetDefault("egress_proxy", "on")
 	viper.SetDefault("egress_allow", "")
+	viper.SetDefault("connector_no_proxy", "")
 	viper.SetDefault("egress_tls_intercept", "on")
 	viper.SetDefault("upstream_proxy_allow", "")
 	viper.SetDefault("dns_resolvers", "")

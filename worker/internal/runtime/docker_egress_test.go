@@ -270,3 +270,36 @@ func TestBuildContainerEnvDNSResolvers(t *testing.T) {
 		t.Errorf("OASM_DNS_RESOLVERS = %q", got)
 	}
 }
+
+// A host the operator lists (compose: the object storage on the connector
+// network) is dialed directly, next to the built-in bypass entries.
+func TestBuildContainerEnvNoProxyHosts(t *testing.T) {
+	spec := JobSpec{JobID: "j-np", Tool: "nuclei", ConnectorToken: "exec-tok-1"}
+	m := envMap(buildContainerEnv(spec, "worker-1:26276", "legacy", "exec-1", EgressConfig{Addr: "worker-1:26277", GrpcHost: "core-api", Enabled: true, NoProxy: []string{"rustfs"}}))
+	want := "localhost,127.0.0.1,::1,worker-1,core-api,rustfs"
+	for _, k := range []string{"NO_PROXY", "no_proxy"} {
+		if m[k] != want {
+			t.Errorf("%s = %q, want %q", k, m[k], want)
+		}
+	}
+	// An image that reads one proxy variable gets no bypass list at all.
+	spec.ProxyEnv = "OBSCURA_PROXY"
+	if _, ok := envMap(buildContainerEnv(spec, "worker-1:26276", "legacy", "exec-1", EgressConfig{Addr: "worker-1:26277", Enabled: true, NoProxy: []string{"rustfs"}}))["NO_PROXY"]; ok {
+		t.Error("NO_PROXY must stay absent with ProxyEnv")
+	}
+}
+
+func TestParseNoProxy(t *testing.T) {
+	got, err := ParseNoProxy(" rustfs , minio.internal,,10.0.5.20 ")
+	if err != nil || strings.Join(got, "|") != "rustfs|minio.internal|10.0.5.20" {
+		t.Fatalf("ParseNoProxy = %v, %v", got, err)
+	}
+	if got, err := ParseNoProxy(""); err != nil || got != nil {
+		t.Fatalf("empty list = %v, %v, want nil, nil", got, err)
+	}
+	for _, bad := range []string{"*", ".example.com", "*.example.com", "10.0.0.0/8", "http://rustfs:9000", "rustfs:9000", "a b", "rustfs,*"} {
+		if got, err := ParseNoProxy(bad); err == nil {
+			t.Errorf("ParseNoProxy(%q) = %v, want an error", bad, got)
+		}
+	}
+}
