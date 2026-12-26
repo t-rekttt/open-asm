@@ -295,3 +295,44 @@ func TestServerStreamDeathAfterReuseTearsDownCurrentOwner(t *testing.T) {
 		t.Fatal("dead stream must be detached from container c1")
 	}
 }
+
+// A timeout cancel evicts the container (RemoveContainer) before its stream
+// closes. For a reused container the owner was then forgotten and the teardown
+// fell back to the first, long finished execution: the running job never
+// ended and kept its concurrency slot.
+func TestServerStreamDeathAfterEvictionTearsDownCurrentOwner(t *testing.T) {
+	srv, proxy := startTestServer(t, "secret")
+	notif := &notifierRecorder{}
+	srv.SetPoolNotifier(notif)
+	conn := dialTestServer(t, srv)
+
+	proxy.BindExec("exec-ev-1", "c1")
+	if _, ack := connectAndRegisterWithExecID(t, conn, "secret", "exec-ev-1"); !ack.GetAccepted() {
+		t.Fatal("register refused")
+	}
+	// The ack is sent before the stream is mapped.
+	waitForNotifier(t, func() bool { return proxy.HasContainerStream("c1") }, "stream mapped to c1")
+	proxy.ReleaseExec("exec-ev-1")
+	if err := proxy.AdoptStream("c1", "exec-ev-2"); err != nil {
+		t.Fatalf("AdoptStream: %v", err)
+	}
+	resultCh := make(chan ResultMsg, 1)
+	proxy.Register("exec-ev-2", resultCh)
+
+	proxy.RemoveContainer("c1")
+	_ = conn.Close()
+	select {
+	case _, ok := <-resultCh:
+		if ok {
+			t.Fatal("expected exec-ev-2 result channel closed, got a message")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("exec-ev-2 result channel not closed after its container was evicted")
+	}
+	waitForNotifier(t, func() bool { return notif.downed("exec-ev-2") }, "pool ContainerDown(exec-ev-2)")
+	proxy.mu.RLock()
+	defer proxy.mu.RUnlock()
+	if len(proxy.evicted) != 0 {
+		t.Fatalf("evicted stream still tracked after it closed: %d", len(proxy.evicted))
+	}
+}

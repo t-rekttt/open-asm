@@ -75,6 +75,10 @@ type Proxy struct {
 	// "adhoc-<execID>" keeping the legacy direct-runtime single-exec path
 	// working unchanged.
 	containers map[string]*connStream
+	// evicted maps the still open stream of a removed container to the
+	// execution that owned it, until the stream closes (UnregisterConnector):
+	// that execution's result channel is closed only then.
+	evicted map[pb.ConnectorService_ConnectServer]string
 	// execIndex maps execID → container ID for routing SendExecute/Register
 	// to the container stream. MaxJobsPerContainer=1 means at most one
 	// execution is bound per container at a time.
@@ -129,6 +133,7 @@ func NewProxy() *Proxy {
 		errors:     map[string]string{},
 		done:       map[string]bool{},
 		containers: map[string]*connStream{},
+		evicted:    map[pb.ConnectorService_ConnectServer]string{},
 		execIndex:  map[string]string{},
 		pendings:   map[string]*pb.ExecuteJob{},
 		regChans:   map[string]*regSignal{},
@@ -326,9 +331,13 @@ func (p *Proxy) ReleaseExec(execID string) {
 
 // RemoveContainer removes a container and every execution bound to it from the
 // routing tables. The sweeper calls it after Stop+Cleanup; the connector
-// death path calls it after unexpected stream EOF.
+// death path calls it after unexpected stream EOF. A cancel calls it while the
+// stream is still open, so the owner is kept for UnregisterConnector.
 func (p *Proxy) RemoveContainer(containerID string) {
 	p.mu.Lock()
+	if cs, ok := p.containers[containerID]; ok && cs.stream != nil {
+		p.evicted[cs.stream] = cs.ownerExecID
+	}
 	delete(p.containers, containerID)
 	for execID, cid := range p.execIndex {
 		if cid == containerID {
@@ -340,18 +349,23 @@ func (p *Proxy) RemoveContainer(containerID string) {
 }
 
 // UnregisterConnector detaches a dead stream from its container (EOF / sweep)
-// and returns the execution that currently owns the container ("" if the
-// stream is not attached). It is keyed by the stream, not the registering
-// execID: after warm-pool reuse that execID's index entry is gone and the
-// container belongs to a later execution. The container entry and execution
-// index survive — Phase 2 pool reuse. It does not touch the result channel —
-// OnConnectorDown owns that (avoids double close).
+// and returns the execution that currently owns the container, or owned it when
+// the container was removed ("" if the stream was never attached). It is keyed
+// by the stream, not the registering execID: after warm-pool reuse that
+// execID's index entry is gone and the container belongs to a later execution.
+// The container entry and execution index survive — Phase 2 pool reuse. It does
+// not touch the result channel — OnConnectorDown owns that (avoids double
+// close).
 func (p *Proxy) UnregisterConnector(stream pb.ConnectorService_ConnectServer) string {
 	if stream == nil {
 		return ""
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if owner, ok := p.evicted[stream]; ok {
+		delete(p.evicted, stream)
+		return owner
+	}
 	for _, cs := range p.containers {
 		if cs.stream == stream {
 			cs.stream = nil
