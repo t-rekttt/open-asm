@@ -1,5 +1,6 @@
 import type { DataSource } from 'typeorm';
 import { AssetQueryService } from '../src/modules/assets/asset-query.service';
+import { AssetsService } from '../src/modules/assets/assets.service';
 import { StatisticService } from '../src/modules/statistic/statistic.service';
 import { closeTestApp, createTestApp, type TestApp } from './helpers/app';
 import { cleanupE2eData, createUserWithWorkspace } from './helpers/workspace';
@@ -15,6 +16,8 @@ import { cleanupE2eData, createUserWithWorkspace } from './helpers/workspace';
  *  4. `hasServices` narrows the list to hosts with or without services.
  *  5. Search finds hosts without services and matches `%` / `_` literally.
  *  6. Service filters and the date range keep working on the host rows.
+ *  7. The services CSV export carries each service's technologies (latest
+ *     response only) and certificate.
  */
 describe('Host inventory (e2e)', () => {
   jest.setTimeout(60_000);
@@ -148,5 +151,37 @@ describe('Host inventory (e2e)', () => {
       .slice(0, 10);
 
     expect(await hostsOf({ startDate: lastWeek })).toEqual([idleA, web]);
+  });
+
+  it('exports the latest technologies and the certificate of each service', async () => {
+    const [{ id: serviceId }]: { id: string }[] = await dataSource.query(
+      `SELECT id FROM asset_services WHERE value = $1`,
+      [`${web}:443`],
+    );
+    for (const [age, version] of [
+      ['1 day', '1.24'],
+      ['0', '1.25'],
+    ]) {
+      const responseId = await one(
+        `INSERT INTO http_responses ("assetServiceId", failed, status_code, "createdAt")
+         VALUES ($1, false, 200, now() - CAST($2 AS interval)) RETURNING id`,
+        [serviceId, age],
+      );
+      await dataSource.query(
+        `INSERT INTO http_response_technologies ("httpResponseId", "assetServiceId", name, version)
+         VALUES ($1, $2, 'Nginx', $3)`,
+        [responseId, serviceId, version],
+      );
+      await dataSource.query(
+        `INSERT INTO tls_certificates ("httpResponseId", "assetServiceId", host) VALUES ($1, $2, $3)`,
+        [responseId, serviceId, web],
+      );
+    }
+
+    const rows = await app.app.get(AssetsService).exportServicesForCSV(workspaceId);
+
+    const byValue = Object.fromEntries(rows.map((row) => [row.value, row]));
+    expect(byValue[`${web}:443`]).toMatchObject({ techs: ['Nginx:1.25'], tls: { host: web } });
+    expect(byValue[`${web}:80`]).toMatchObject({ techs: [], tls: null });
   });
 });

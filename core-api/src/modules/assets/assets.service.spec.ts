@@ -395,6 +395,8 @@ describe('AssetsService', () => {
 
       await service.exportServicesForCSV('workspace-uuid');
 
+      // Without the id the aggregations match no service and every row is blank.
+      expect((mockAssetServiceRepository as any).select).toHaveBeenCalledWith(expect.arrayContaining(['asset_service.id']));
       expect(techQb.where).toHaveBeenCalledWith('hrt."assetServiceId" = ANY(CAST(:serviceIds AS uuid[]))', { serviceIds: ['s-1'] });
       expect(tlsQb.where).toHaveBeenCalledWith('tc."assetServiceId" = ANY(CAST(:serviceIds AS uuid[]))', { serviceIds: ['s-1'] });
     });

@@ -310,7 +310,7 @@ export class AssetsService {
     const queryBuilder = this.assetQuery.buildBaseQuery(
       new GetAssetsQueryDto(),
       workspaceId,
-    ).select(['asset_service.value', 'asset_service.port']);
+    ).select(['asset_service.id', 'asset_service.value', 'asset_service.port']);
 
     // The three reads share one transaction and one statement-timeout budget.
     // The ids go in as ONE array parameter: `IN (:...ids)` would bind one
@@ -327,6 +327,11 @@ export class AssetsService {
                 `hrt."assetServiceId" AS "assetServiceId", array_agg(hrt.name || CASE WHEN hrt.version IS NULL THEN '' ELSE ':' || hrt.version END) AS "techs"`,
               )
               .where('hrt."assetServiceId" = ANY(CAST(:serviceIds AS uuid[]))', { serviceIds })
+              // Every probe stores its technologies again; only the newest
+              // response counts, as in the service list.
+              .andWhere(
+                'hrt."httpResponseId" = (SELECT hr.id FROM http_responses hr WHERE hr."assetServiceId" = hrt."assetServiceId" ORDER BY hr."createdAt" DESC LIMIT 1)',
+              )
               .groupBy('hrt."assetServiceId"')
               .getRawMany<{ assetServiceId: string; techs: string[] }>()
           : [];
