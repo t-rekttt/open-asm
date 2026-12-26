@@ -119,7 +119,9 @@ const poolWaitBudget = 10 * time.Minute
 // not total time: a fixed total budget equal to a connector's own timeout
 // (nuclei: 600s) failed every job queued behind one full-length scan (#717).
 // Each freed slot restarts the budget, so a draining queue of any depth keeps
-// waiting while a pool wedged for the whole budget still fails the job.
+// waiting while a pool wedged for the whole budget still fails the job. A slot
+// held by a run still inside its own timeout is not wedged either, however
+// long that timeout is: see execution.Manager.SlotMayFree.
 type poolWaitDeadline struct {
 	budget time.Duration
 	until  time.Time
@@ -643,10 +645,12 @@ func processConnectorJob(ctx context.Context, job *pb.Job, grpcClient *grpcclien
 			// budget drains when any image does.
 			imageFreed, nodeFreed := mgr.FreedSlots(spec)
 			freed := imageFreed
-			if errors.Is(err, execution.ErrNodeBudgetExhausted) {
+			nodeWide := errors.Is(err, execution.ErrNodeBudgetExhausted)
+			if nodeWide {
 				freed = nodeFreed
 			}
-			if poolWait.expired(time.Now(), freed) {
+			now := time.Now()
+			if poolWait.expired(now, freed) && !mgr.SlotMayFree(spec, nodeWide, now) {
 				// Local scheduling gave up on this job: report it so Core can
 				// requeue it, and leave the image alone (a full pool is not an
 				// image defect).

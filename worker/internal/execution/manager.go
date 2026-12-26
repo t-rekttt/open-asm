@@ -657,6 +657,29 @@ func (m *Manager) FreedSlots(spec JobSpec) (image, node uint64) {
 	return m.pool.FreedSlots(poolKeyFor(spec))
 }
 
+// SlotMayFree reports whether a slot spec waits for is held by a running
+// execution that is still inside its own timeout: armTimeout cancels it at the
+// latest then, so the pool is busy, not wedged. nodeWide looks at every image
+// (a node budget refusal), otherwise only at spec's own. An execution without
+// a timeout never counts, since nothing bounds it.
+func (m *Manager) SlotMayFree(spec JobSpec, nodeWide bool, now time.Time) bool {
+	key := poolKeyFor(spec)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.execs {
+		secs := timeoutSeconds(e.Spec.Limits)
+		if e.State != StateRunning || secs <= 0 || (!nodeWide && poolKeyFor(e.Spec) != key) {
+			continue
+		}
+		// The cleanup allowance covers the cancel itself: a waiter that started
+		// with the run would otherwise give up in the same second.
+		if now.Before(e.StartedAt.Add(time.Duration(secs)*time.Second + ConnectorCleanupTimeout)) {
+			return true
+		}
+	}
+	return false
+}
+
 // SubmitWithTimeout submits and auto-cancels after timeout (0 disables).
 // Arms its own timer only when spec.Limits does NOT already carry timeoutSeconds,
 // otherwise Submit's built-in timer would fire too — avoid double-arm duplicate cancels.
