@@ -1,5 +1,6 @@
 import { GetManyBaseQueryParams } from '@/common/dtos/get-many-base.dto';
 import { ApiProperty } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import { IsArray, IsOptional, IsString, IsEnum, IsUUID, IsIn, IsNotIn, Matches } from 'class-validator';
 import { IsCronSchedule } from '@/modules/projects/dto/cron-schedule.validator';
 
@@ -8,6 +9,10 @@ const ReportType = {
   VULNERABILITY: 'VULNERABILITY',
 } as const;
 export type ReportType = (typeof ReportType)[keyof typeof ReportType];
+
+/** A query string with one value arrives as a string, not an array. */
+const toArray = ({ value }: { value: unknown }): unknown =>
+  value === undefined ? undefined : Array.isArray(value) ? value : [value];
 
 export class ReportResponseDto {
   @ApiProperty()
@@ -143,6 +148,7 @@ export class PreviewSummaryQueryDto {
 
   @ApiProperty({ required: false, description: 'Target IDs to filter', type: [String] })
   @IsOptional()
+  @Transform(toArray)
   @IsArray()
   @IsString({ each: true })
   targetIds?: string[];
@@ -161,12 +167,14 @@ export class PreviewVulQueryDto {
 
   @ApiProperty({ required: false, description: 'Target IDs to filter', type: [String] })
   @IsOptional()
+  @Transform(toArray)
   @IsArray()
   @IsString({ each: true })
   targetIds?: string[];
 
   @ApiProperty({ required: false, description: 'Vulnerability IDs to include', type: [String] })
   @IsOptional()
+  @Transform(toArray)
   @IsArray()
   @IsString({ each: true })
   vulnIds?: string[];
